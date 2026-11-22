@@ -109,7 +109,7 @@ class PolicyTests(unittest.TestCase):
             "mode": "enforce",
             "allowed_actions": ["windows_firewall_block"],
             "minimum_confidence": 0.70,
-            "maximum_ttl_seconds": 300,
+            "maximum_ttl_seconds": 600,
             "windows_firewall": {
                 "allowed_sources": ["10.10.10.151", "10.10.10.67"],
                 "protected_sources": [],
@@ -124,7 +124,7 @@ class PolicyTests(unittest.TestCase):
                 action_type="windows_firewall_block",
                 resource='{"src_ip":"10.10.10.67","protocol":"tcp","dst_port":445,"direction":"inbound","rule_name":"DefensaAzul block bridge SMB inc-test"}',
                 confidence=0.97,
-                ttl_seconds=120,
+                ttl_seconds=600,
                 rollback={"type": "remove_windows_firewall_rule", "rule_name": "DefensaAzul block bridge SMB inc-test"},
             )
         )
