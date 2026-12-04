@@ -1,0 +1,11 @@
+search index=shirudo
+| search run_id="shirudo-casedrop-v2-live-20261126-0704"
+| eval origin=case(
+    sourcetype="shirudo:casedrop:control:json", "verified guest control summary",
+    sourcetype="shirudo:casedrop:apache:error:json", "Apache PHP error")
+| where origin="verified guest control summary" OR (origin="Apache PHP error" AND match(original_line, "move_uploaded_file.*Permission denied"))
+| eval message=case(
+    origin="verified guest control summary", "app-sandbox loaded=".app_sandbox_loaded."; PHP effect=".php_effect,
+    origin="Apache PHP error", original_line)
+| table _time origin phase message historical_backfill
+| sort _time

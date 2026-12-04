@@ -1,0 +1,21 @@
+search (index=shirudo OR index=defense)
+| search run_id="shirudo-casedrop-v2-live-20261126-0704"
+| eval marker=coalesce('payload.destination', original_line, "")
+| eval phase=coalesce(phase, if(match(marker, "-B_on[.]php"), "B_on", null()))
+| where phase="B_on"
+| eval step=case(
+    index="shirudo" AND sourcetype="shirudo:casedrop:control:json" AND php_effect="denied", "1. Shirudo policy control",
+    index="shirudo" AND sourcetype="shirudo:casedrop:apache:error:json" AND match(original_line, "move_uploaded_file.*Permission denied"), "2. Target PHP denial",
+    index="defense" AND event_type="defense.observation.linux_permission_denied", "3. Defensa observation",
+    index="defense" AND event_type="defense.attack.detected" AND 'payload.attack_type'="php_upload_denied_with_policy_context", "4. Defensa finding")
+| where isnotnull(step)
+| eval target_event_utc=strftime(_time, "%Y-%m-%dT%H:%M:%S.%3NZ")
+| eval created_utc=if(index="defense", observed_time, "")
+| eval evidence=case(
+    step="1. Shirudo policy control", "app-sandbox loaded; PHP effect denied",
+    step="2. Target PHP denial", "Apache move_uploaded_file: Permission denied",
+    step="3. Defensa observation", "EACCES + policy status + destination absent",
+    step="4. Defensa finding", "php_upload_denied_with_policy_context")
+| eval delivery=if(index="shirudo", "historical backfill", "live Defensa")
+| table step index target_event_utc created_utc evidence delivery
+| sort step
