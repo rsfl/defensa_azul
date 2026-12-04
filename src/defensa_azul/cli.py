@@ -4,12 +4,15 @@ import argparse
 import json
 from pathlib import Path
 
-from .attacks import correlate_observed_recon, correlate_runtime_attacks
+from .attacks import correlate_observed_recon, correlate_php_executable_uploads, correlate_runtime_attacks
 from .event_store import JsonlEventStore
 from .models import ActionProposal, AuditEvent
 from .policy import SafetyGate
 from .reporting import build_report, write_report
 from .sensors import NORMALIZERS, read_jsonl
+from .shirudo import normalize_shirudo_otlp
+from .shirudo_php_denial import normalize_php_upload_denial
+from .zeek_http import normalize_zeek_http
 
 
 def _json_file(path: str) -> dict:
@@ -40,6 +43,28 @@ def main() -> None:
     ingest.add_argument("--sensor", choices=sorted(NORMALIZERS), required=True)
     ingest.add_argument("--input", required=True)
     ingest.add_argument("--run-id", required=True)
+
+    ingest_shirudo = commands.add_parser(
+        "ingest-shirudo", help="Normalize scoped Shirudo OTLP/HTTP JSON logs into observations"
+    )
+    ingest_shirudo.add_argument("--input", required=True, help="JSONL of OTLP log documents")
+    ingest_shirudo.add_argument("--run-id", required=True)
+    ingest_shirudo.add_argument("--target-map", required=True, help="JSON object mapping host.name to target_id")
+
+    ingest_zeek = commands.add_parser(
+        "ingest-zeek-http", help="Normalize Zeek HTTP JSON for one explicitly scoped target"
+    )
+    ingest_zeek.add_argument("--input", required=True)
+    ingest_zeek.add_argument("--run-id", required=True)
+    ingest_zeek.add_argument("--target-ip", required=True)
+    ingest_zeek.add_argument("--target-id", required=True)
+
+    ingest_php_denial = commands.add_parser(
+        "ingest-shirudo-php-denials", help="Correlate Apache PHP EACCES with sampled Shirudo state"
+    )
+    ingest_php_denial.add_argument("--input", required=True, help="JSONL evidence bundles")
+    ingest_php_denial.add_argument("--run-id", required=True)
+    ingest_php_denial.add_argument("--target-id", required=True)
 
     correlate = commands.add_parser("correlate-attacks", help="Create deduplicated attack records")
     correlate.add_argument("run_id")
@@ -103,12 +128,65 @@ def main() -> None:
             appended += 1
         print(json.dumps({"appended": appended, "skipped_duplicates": skipped}, indent=2))
         return
+    if args.command == "ingest-shirudo":
+        target_map = _json_file(args.target_map)
+        if not isinstance(target_map, dict) or not target_map or not all(
+            isinstance(host, str) and host and isinstance(target, str) and target
+            for host, target in target_map.items()
+        ):
+            raise ValueError("target-map must be a nonempty host.name-to-target_id JSON object")
+        existing_ids = {event.get("event_id") for event in store.read()}
+        appended = skipped = 0
+        for document in read_jsonl(args.input):
+            for event in normalize_shirudo_otlp(document, args.run_id, target_map):
+                if event["event_id"] in existing_ids:
+                    skipped += 1
+                    continue
+                store.append(event)
+                existing_ids.add(event["event_id"])
+                appended += 1
+        print(json.dumps({"appended": appended, "skipped_duplicates": skipped}, indent=2))
+        return
+    if args.command == "ingest-zeek-http":
+        existing_ids = {event.get("event_id") for event in store.read()}
+        appended = skipped = out_of_scope = 0
+        for record in read_jsonl(args.input):
+            event = normalize_zeek_http(
+                record, args.run_id, target_ip=args.target_ip, target_id=args.target_id
+            )
+            if event is None:
+                out_of_scope += 1
+                continue
+            if event["event_id"] in existing_ids:
+                skipped += 1
+                continue
+            store.append(event)
+            existing_ids.add(event["event_id"])
+            appended += 1
+        print(json.dumps({"appended": appended, "skipped_duplicates": skipped, "out_of_scope": out_of_scope}, indent=2))
+        return
+    if args.command == "ingest-shirudo-php-denials":
+        existing_ids = {event.get("event_id") for event in store.read()}
+        appended = skipped = ignored = 0
+        for evidence in read_jsonl(args.input):
+            event = normalize_php_upload_denial(evidence, args.run_id, args.target_id)
+            if event is None:
+                ignored += 1
+            elif event["event_id"] in existing_ids:
+                skipped += 1
+            else:
+                store.append(event)
+                existing_ids.add(event["event_id"])
+                appended += 1
+        print(json.dumps({"appended": appended, "skipped_duplicates": skipped, "ignored": ignored}, indent=2))
+        return
     if args.command == "correlate-attacks":
         existing_ids = {event.get("event_id") for event in store.read()}
         events = list(store.read())
         attacks = [
             *correlate_runtime_attacks(events, args.run_id, window_seconds=args.window_seconds),
             *correlate_observed_recon(events, args.run_id, window_seconds=args.window_seconds),
+            *correlate_php_executable_uploads(events, args.run_id),
         ]
         appended = 0
         skipped = 0

@@ -35,6 +35,24 @@ PYTHONPATH=src python3 -m py_compile src/defensa_azul/gateway.py src/defensa_azu
 
 The full test suite currently expects a Linux-like runtime for modules that use `fcntl` and POSIX process signals.
 
+For Shirudo Linux telemetry, the [integration guide](docs/shirudo-integration.md) covers scoped, observation-only ingestion of `kernel-obs` map snapshots and status keepalives. That OTLP path has unit tests but has not been validated against a live target. A separate PHP error adapter was tested against a real Shirudo-protected CaseDrop guest and indexed a correlated `EACCES` observation in Splunk; it is not a native Shirudo denial stream or a continuous deployed collector.
+
+## Shirudo and Defensa evidence in Splunk
+
+These are actual Splunk Search screenshots from a separate replay instance containing **42 preserved events** from the 26 November 2026 CaseDrop control run. The `shirudo` index holds 36 guest-source records indexed later as historical backfill; the six `defense` records include live Defensa observations, findings, and incidents from the original run. Replaying them gives new Splunk index times. This experiment tested CaseDrop's unsafe PHP upload, not a PHP2Shell CVE.
+
+![Splunk search with two correlated protected phases](docs/assets/splunk-shirudo-three-layer.png)
+
+*The [three-layer search](docs/splunk/shirudo-three-layer.spl) returns protected phases B and D. Each row represents **one upload attempt**. The three `1` values mean one verified loaded-policy control summary, one Apache `move_uploaded_file` permission-denied line, and one Defensa finding for that attempt. They are supporting records, not three separate detections. `defensa_event_id` identifies the finding.*
+
+![Splunk search with individual Shirudo guest and Defensa events](docs/assets/splunk-shirudo-event-timeline.png)
+
+*The [event timeline search](docs/splunk/shirudo-event-timeline.spl) expands phase B. The verified guest control summary and Apache error were backfilled. Defensa's observation and finding were created live in the original run; `created_utc` shows those later creation times. Shirudo's policy was loaded before the request, and Defensa monitored the refused write. Splunk displays the evidence together; it did not install a block.*
+
+![Splunk search showing guest policy summaries and original Apache messages](docs/assets/splunk-shirudo-guest-messages.png)
+
+*The [guest-message search](docs/splunk/shirudo-guest-messages.spl) shows the off/on/off/on control summaries and the two original Apache PHP warnings. The summaries are verified lab records derived from guest evidence; the warnings are application log lines. Shirudo also exports status and `kernel-obs` maps, but these six rows are **not native Shirudo per-denial audit messages**. The Defensa finding therefore says `correlated_not_native`. See the [integration guide](docs/shirudo-integration.md) for the adapter and evidence limits.*
+
 ## Gateway
 
 Set two distinct long random tokens through a secret manager and bind to loopback by default. The operator token can read reports and submit proposals. Endpoint tokens can ingest sensor and endpoint events and read the action queue; they cannot submit proposals or create policy decisions. Endpoint tokens are shared across endpoints and do not establish per-target identity.

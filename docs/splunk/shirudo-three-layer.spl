@@ -1,0 +1,19 @@
+search (index=shirudo OR index=defense)
+| search run_id="shirudo-casedrop-v2-live-20261126-0704"
+| eval marker=coalesce('payload.destination', original_line, "")
+| eval phase=coalesce(phase, case(match(marker, "-B_on[.]php"), "B_on", match(marker, "-D_on[.]php"), "D_on"))
+| eval layer=case(
+    index="shirudo" AND sourcetype="shirudo:casedrop:control:json" AND php_effect="denied", "Shirudo policy control",
+    index="shirudo" AND sourcetype="shirudo:casedrop:apache:error:json" AND match(original_line, "move_uploaded_file.*Permission denied"), "Target PHP denial",
+    index="defense" AND event_type="defense.attack.detected" AND 'payload.attack_type'="php_upload_denied_with_policy_context" AND 'payload.attribution'="correlated_not_native", "Defensa finding")
+| where phase IN ("B_on", "D_on") AND isnotnull(layer)
+| stats count(eval(layer="Shirudo policy control")) AS shirudo_policy_rows
+        count(eval(layer="Target PHP denial")) AS target_denial_rows
+        count(eval(layer="Defensa finding")) AS defensa_findings
+        values(eval(if(layer="Defensa finding", event_id, null()))) AS defensa_event_id
+        min(eval(if(layer="Target PHP denial", _time, null()))) AS target_event_time
+        BY phase
+| where shirudo_policy_rows=1 AND target_denial_rows=1 AND defensa_findings=1
+| eval target_event_utc=strftime(target_event_time, "%Y-%m-%dT%H:%M:%SZ"), attribution="correlated_not_native"
+| table phase target_event_utc shirudo_policy_rows target_denial_rows defensa_findings defensa_event_id attribution
+| sort phase

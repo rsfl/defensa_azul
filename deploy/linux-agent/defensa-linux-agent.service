@@ -1,0 +1,24 @@
+[Unit]
+Description=Defensa Azul Linux operator-host monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/defensa-linux-agent.env
+ExecStart=/usr/bin/python3 /opt/defensa-linux-agent/defensa-linux-agent.py
+Restart=on-failure
+RestartSec=5
+User=root
+StateDirectory=defensa-linux-agent
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/defensa-linux-agent
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

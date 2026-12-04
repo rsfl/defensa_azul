@@ -13,10 +13,14 @@ from defensa_azul.worker import (
 
 
 class WorkerTests(unittest.TestCase):
-    def test_default_targets_start_in_observe_mode(self):
+    def test_only_isolated_dc_is_in_enforce_mode(self):
         config = json.loads(Path("policies/global.json").read_text(encoding="utf-8"))
         self.assertTrue(config["targets"])
-        self.assertTrue(all(target["mode"] == "observe" for target in config["targets"].values()))
+        self.assertEqual("enforce", config["targets"]["win-dc01"]["mode"])
+        self.assertEqual(
+            {"win-dc01"},
+            {name for name, target in config["targets"].items() if target["mode"] == "enforce"},
+        )
 
     def test_analysis_confidence_is_numeric_and_bounded(self):
         analysis = _normalize_analysis(

@@ -104,6 +104,66 @@ def correlate_runtime_attacks(
     return attacks
 
 
+def correlate_shirudo_php_denials(
+    events: Iterable[dict[str, Any]], run_id: str
+) -> list[dict[str, Any]]:
+    """Open a monitoring finding for a scoped, corroborated PHP write refusal.
+
+    Apache EACCES and a nearby Shirudo status are correlated evidence. This
+    finding does not claim a native Shirudo decision or identify the remote
+    client behind a local relay.
+    """
+    findings: list[dict[str, Any]] = []
+    for event in events:
+        if (event.get("run_id") != run_id
+                or event.get("target_id") != "shirudo-casedrop01"
+                or event.get("event_type") != "defense.observation.linux_permission_denied"):
+            continue
+        payload = event.get("payload", {})
+        if not isinstance(payload, dict) or not all((
+            payload.get("operation") == "move_uploaded_file",
+            payload.get("errno") == "EACCES",
+            payload.get("app_sandbox_loaded_at_sample") is True,
+            payload.get("policy_context_timely") is True,
+            payload.get("destination_absent_at_sample") is True,
+            payload.get("attribution") == "correlated_not_native",
+            payload.get("native_shirudo_denial_event") is False,
+            isinstance(event.get("event_id"), str),
+            isinstance(event.get("time"), str),
+        )):
+            continue
+        source_id = str(event["event_id"])
+        attack_id = "attack-" + hashlib.sha256(
+            f"{run_id}|{source_id}|php_upload_denied_with_policy_context".encode()
+        ).hexdigest()[:24]
+        finding = AuditEvent(
+            event_type="defense.attack.detected",
+            actor={"type": "agent", "id": "shirudo-php-denial-correlator"},
+            payload={
+                "attack_id": attack_id,
+                "attack_type": "php_upload_denied_with_policy_context",
+                "outcome": "php_write_refused_observed",
+                "classification_basis": "apache_eacces_plus_nearby_shirudo_status",
+                "destination": payload.get("destination"),
+                "status_sample_gap_seconds": payload.get("status_sample_gap_seconds"),
+                "source_identity": "unverified_local_relay",
+                "attribution": "correlated_not_native",
+                "native_shirudo_denial_event": False,
+                "ttps": [],
+            },
+            run_id=run_id,
+            target_id="shirudo-casedrop01",
+            incident_id=attack_id,
+            evidence_ids=[source_id],
+            severity="medium",
+            confidence=0.7,
+            time=str(event["time"]),
+        ).to_dict()
+        finding["event_id"] = f"evt-{attack_id}"
+        findings.append(finding)
+    return findings
+
+
 def correlate_observed_recon(
     events: Iterable[dict[str, Any]], run_id: str, *, window_seconds: int = 300
 ) -> list[dict[str, Any]]:
@@ -174,6 +234,89 @@ def correlate_observed_recon(
         event["event_id"] = f"evt-{attack_id}"
         attacks.append(event)
     return attacks
+
+
+def correlate_php_executable_uploads(
+    events: Iterable[dict[str, Any]], run_id: str, *, window_seconds: int = 120
+) -> list[dict[str, Any]]:
+    """Flag PHP-named HTTP uploads and later fetches without asserting execution.
+
+    This requires scoped Zeek HTTP observations containing original filenames.
+    A GET from the same peer is a stronger lead, but response status and a PHP
+    suffix alone cannot prove the server executed the uploaded content.
+    """
+    if window_seconds <= 0:
+        raise ValueError("window_seconds must be positive")
+    http = sorted(
+        (
+            event for event in events
+            if event.get("run_id") == run_id
+            and event.get("event_type") == "defense.observation.http"
+            and event.get("actor", {}).get("id") == "zeek-http"
+            and event.get("target_id") and event.get("time")
+        ),
+        key=lambda event: str(event["time"]),
+    )
+    findings: list[dict[str, Any]] = []
+    for upload in http:
+        payload = upload.get("payload", {})
+        filenames = payload.get("orig_filenames") or []
+        if (
+            payload.get("method") != "POST"
+            or not isinstance(filenames, list)
+            or not any(str(name).lower().endswith(".php") for name in filenames)
+            or not payload.get("source_ip")
+        ):
+            continue
+        upload_time = _epoch(str(upload["time"]))
+        fetch = next((
+            event for event in http
+            if event is not upload
+            and event.get("target_id") == upload.get("target_id")
+            and event.get("payload", {}).get("source_ip") == payload.get("source_ip")
+            and event.get("payload", {}).get("method") == "GET"
+            and str(event.get("payload", {}).get("path", "")).lower().startswith("/uploads/")
+            and str(event.get("payload", {}).get("path", "")).lower().endswith(".php")
+            and 0 <= _epoch(str(event["time"])) - upload_time <= window_seconds
+        ), None)
+        for attack_type, evidence in (
+            ("php_executable_upload_attempt", [upload]),
+            ("php_upload_fetch_observed", [upload, fetch] if fetch else []),
+        ):
+            if not evidence:
+                continue
+            key = f"{run_id}|{upload['event_id']}|{attack_type}|{fetch['event_id'] if fetch else ''}"
+            attack_id = "attack-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
+            finding = AuditEvent(
+                event_type="defense.attack.detected",
+                actor={"type": "agent", "id": "triage-coordinator"},
+                payload={
+                    "attack_id": attack_id,
+                    "attack_type": attack_type,
+                    "outcome": "observed",
+                    "classification_basis": "zeek-http-filename-and-path",
+                    "source_ip": payload["source_ip"],
+                    "uploaded_filenames": filenames,
+                    "upload_http_status": payload.get("status"),
+                    "fetch_http_status": fetch.get("payload", {}).get("status") if fetch else None,
+                    "first_seen": upload["time"],
+                    "last_seen": evidence[-1]["time"],
+                    "execution_confirmed": False,
+                    "block_confirmed": False,
+                    "ttps": [],
+                },
+                run_id=run_id,
+                target_id=str(upload["target_id"]),
+                incident_id=attack_id,
+                evidence_ids=[str(item["event_id"]) for item in evidence],
+                severity="high" if fetch else "medium",
+                confidence=0.9 if fetch else 0.8,
+                time=str(evidence[-1]["time"]),
+                observed_time=str(evidence[-1]["time"]),
+            ).to_dict()
+            finding["event_id"] = f"evt-{attack_id}"
+            findings.append(finding)
+    return findings
 
 
 def correlate_windows_privileged_logon(
