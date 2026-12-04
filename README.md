@@ -35,6 +35,8 @@ PYTHONPATH=src python3 -m py_compile src/defensa_azul/gateway.py src/defensa_azu
 
 The full test suite currently expects a Linux-like runtime for modules that use `fcntl` and POSIX process signals.
 
+For Shirudo Linux telemetry, the [integration guide](docs/shirudo-integration.md) covers scoped, observation-only ingestion of `kernel-obs` map snapshots and status keepalives. That OTLP path has unit tests but has not been validated against a live target. A separate PHP error adapter was tested against a real Shirudo-protected CaseDrop guest and indexed a correlated `EACCES` observation in Splunk; it is not a native Shirudo denial stream or a continuous deployed collector.
+
 ## Gateway
 
 Set two distinct long random tokens through a secret manager and bind to loopback by default. The operator token can read reports and submit proposals. Endpoint tokens can ingest sensor and endpoint events and read the action queue; they cannot submit proposals or create policy decisions. Endpoint tokens are shared across endpoints and do not establish per-target identity.

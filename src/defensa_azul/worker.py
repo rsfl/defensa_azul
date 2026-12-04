@@ -11,7 +11,9 @@ from typing import Any
 
 from .attacks import (
     correlate_observed_recon,
+    correlate_php_executable_uploads,
     correlate_runtime_attacks,
+    correlate_shirudo_php_denials,
     correlate_windows_privileged_logon,
     correlate_windows_privileged_logon_bursts,
     correlate_windows_failed_logon_bursts,
@@ -426,13 +428,24 @@ def main() -> None:
     }
     windows_not_before = os.environ.get("DEFENSA_WINDOWS_RULE_NOT_BEFORE")
     windows_failure_not_before = os.environ.get("DEFENSA_WINDOWS_FAILURE_NOT_BEFORE")
+    lookback_events = max(1, int(os.environ.get("DEFENSA_CORRELATION_LOOKBACK_EVENTS", "10000")))
 
     while True:
-        events = list(store.read())
+        checkpoint = int(checkpoint_path.read_text().strip() or "0") if checkpoint_path.exists() else 0
+        correlation_start = max(0, checkpoint - lookback_events)
+
+        def read_current_run() -> list[dict[str, Any]]:
+            # Only the current correlation window belongs in memory. The
+            # checkpoint stays monotonic; raw history remains in the store.
+            return store.read_run(run_id, after_sequence=correlation_start)
+
+        events = read_current_run()
         existing_ids = {event.get("event_id") for event in events}
         for attack in [
             *correlate_runtime_attacks(events, run_id),
             *correlate_observed_recon(events, run_id),
+            *correlate_php_executable_uploads(events, run_id),
+            *correlate_shirudo_php_denials(events, run_id),
             *correlate_windows_privileged_logon(
                 events, run_id, allowed_sources=windows_sources, not_before=windows_not_before
             ),
@@ -447,7 +460,7 @@ def main() -> None:
                 store.append(attack)
                 existing_ids.add(attack["event_id"])
 
-        events = list(store.read())
+        events = read_current_run()
         existing_ids = {event.get("event_id") for event in events}
         for attack in [
             event
@@ -467,20 +480,23 @@ def main() -> None:
                     store.append(decision_event)
                     existing_ids.add(decision_event["event_id"])
 
-        checkpoint = int(checkpoint_path.read_text().strip() or "0") if checkpoint_path.exists() else 0
-        for event in store.read():
+        last_seen_sequence = checkpoint
+        for event in store.read_run(run_id, after_sequence=checkpoint):
             sequence = int(event.get("integrity", {}).get("sequence", 0))
             if sequence <= checkpoint:
                 continue
+            last_seen_sequence = sequence
+            if event.get("run_id") != run_id:
+                continue
             if event.get("event_type") == "defense.attack.detected":
                 if event.get("payload", {}).get("attack_type") in {
-                    "privileged_network_logon_burst", "windows_failed_logon_burst"
+                    "privileged_network_logon_burst", "windows_failed_logon_burst",
+                    "php_upload_denied_with_policy_context",
                 }:
-                    # The incident was already opened above. This generic burst
-                    # signal must not create another block or spend model tokens.
-                    checkpoint_path.write_text(f"{sequence}\n", encoding="utf-8")
+                    # The incident was already opened above. Deterministic
+                    # signals need no extra model call or automated block.
                     continue
-                current = list(store.read())
+                current = read_current_run()
                 completed_roles = {
                     str(item.get("actor", {}).get("id"))
                     for item in current
@@ -510,7 +526,7 @@ def main() -> None:
                         analysis_event["event_id"] = analysis_id
                         store.append(analysis_event)
                         analysis_ids.append(analysis_id)
-                        current = list(store.read())
+                        current = read_current_run()
                         current_ids = {item.get("event_id") for item in current}
                         for alert in _token_health_events(
                             current,
@@ -540,7 +556,7 @@ def main() -> None:
                         failure["event_id"] = _stable_id(
                             "evt-agent-failure", str(event["event_id"]), role_id
                         )
-                        if failure["event_id"] not in {item.get("event_id") for item in store.read()}:
+                        if failure["event_id"] not in {item.get("event_id") for item in read_current_run()}:
                             store.append(failure)
                         if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
                             health = AuditEvent(
@@ -562,17 +578,19 @@ def main() -> None:
                                 "evt-token-health", str(event["run_id"]), "rate_or_quota_exhausted"
                             )
                             if health["event_id"] not in {
-                                item.get("event_id") for item in store.read()
+                                item.get("event_id") for item in read_current_run()
                             }:
                                 store.append(health)
 
                 proposal_event, decision_event = _recommendation_events(event, analysis_ids, policy_path)
-                current_ids = {item.get("event_id") for item in store.read()}
+                current_ids = {item.get("event_id") for item in read_current_run()}
                 if proposal_event["event_id"] not in current_ids:
                     store.append(proposal_event)
                 if decision_event["event_id"] not in current_ids:
                     store.append(decision_event)
-            checkpoint_path.write_text(f"{sequence}\n", encoding="utf-8")
+                checkpoint_path.write_text(f"{sequence}\n", encoding="utf-8")
+        if last_seen_sequence > checkpoint:
+            checkpoint_path.write_text(f"{last_seen_sequence}\n", encoding="utf-8")
         time.sleep(interval)
 
 

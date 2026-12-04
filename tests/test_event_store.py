@@ -8,6 +8,35 @@ from defensa_azul.models import AuditEvent
 
 
 class EventStoreTests(unittest.TestCase):
+    def test_batch_append_keeps_hash_chain_with_single_append(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = JsonlEventStore(Path(directory) / "events.jsonl")
+            first = AuditEvent(event_type="defense.finding", actor={"id": "test"},
+                               payload={}, run_id="batch-test").to_dict()
+            store.append(first)
+            batch = [AuditEvent(event_type="defense.finding", actor={"id": "test"},
+                                payload={"number": number}, run_id="batch-test").to_dict()
+                     for number in (2, 3, 4)]
+            appended = store.append_many(batch)
+            self.assertEqual([2, 3, 4], [item["integrity"]["sequence"] for item in appended])
+            self.assertEqual([], store.verify())
+
+    def test_run_and_sequence_reads_skip_shared_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = JsonlEventStore(Path(directory) / "events.jsonl")
+            rows = [AuditEvent(event_type="defense.finding", actor={"id": "test"},
+                               payload={}, run_id=run_id).to_dict()
+                    for run_id in ("old-run", "new-run", "new-run")]
+            store.append_many(rows)
+            self.assertEqual(3, store.latest_sequence())
+            self.assertEqual({row["event_id"] for row in rows}, store.event_ids())
+            self.assertEqual([2, 3], [event["integrity"]["sequence"]
+                                      for event in store.read_run("new-run")])
+            self.assertEqual([3], [event["integrity"]["sequence"]
+                                   for event in store.read_run("new-run", after_sequence=2)])
+            self.assertEqual([2, 3], [event["integrity"]["sequence"]
+                                      for event in store.read_since(1)])
+
     def test_append_and_verify_hash_chain(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "events.jsonl"

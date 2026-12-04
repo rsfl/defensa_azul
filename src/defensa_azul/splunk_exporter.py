@@ -24,9 +24,18 @@ def _verify_tls() -> bool:
 
 
 def send_hec(event: dict, *, url: str, token: str, host: str, index: str | None) -> None:
+    send_hec_batch([event], url=url, token=token, host=host, index=index)
+
+
+def send_hec_batch(events: list[dict], *, url: str, token: str, host: str,
+                   index: str | None) -> None:
+    if not events:
+        return
+    body = b"".join(json.dumps(to_splunk_hec(event, host=host, index=index),
+                               separators=(",", ":")).encode("utf-8") for event in events)
     request = urllib.request.Request(
         collector_url(url),
-        data=json.dumps(to_splunk_hec(event, host=host, index=index)).encode("utf-8"),
+        data=body,
         headers={
             "Authorization": f"Splunk {token}",
             "Content-Type": "application/json",
@@ -36,7 +45,8 @@ def send_hec(event: dict, *, url: str, token: str, host: str, index: str | None)
     )
     context = None if _verify_tls() else ssl._create_unverified_context()
     with urllib.request.urlopen(request, timeout=15, context=context) as response:
-        if response.status not in {200, 201}:
+        result = json.load(response)
+        if response.status not in {200, 201} or result.get("code") != 0:
             raise RuntimeError(f"Splunk HEC returned status {response.status}")
 
 
@@ -53,18 +63,43 @@ def main() -> None:
 
     while True:
         checkpoint = int(checkpoint_path.read_text().strip() or "0") if checkpoint_path.exists() else 0
-        for event in store.read():
+        pending: list[dict] = []
+        pending_bytes = 0
+        pending_last = checkpoint
+        failed = False
+
+        def flush() -> bool:
+            nonlocal pending_bytes, pending_last
+            if not pending:
+                return True
+            try:
+                send_hec_batch(pending, url=url, token=token, host=host, index=index)
+            except (urllib.error.URLError, TimeoutError, RuntimeError) as exc:
+                print(f"Splunk export failed at sequence {pending_last}: {type(exc).__name__}", flush=True)
+                return False
+            checkpoint_path.write_text(f"{pending_last}\n", encoding="utf-8")
+            pending.clear()
+            pending_bytes = 0
+            return True
+
+        for event in store.read_since(checkpoint):
             sequence = int(event.get("integrity", {}).get("sequence", 0))
             if sequence <= checkpoint:
                 continue
-            try:
-                send_hec(event, url=url, token=token, host=host, index=index)
-            except (urllib.error.URLError, TimeoutError, RuntimeError) as exc:
-                print(f"Splunk export failed at sequence {sequence}: {type(exc).__name__}", flush=True)
-                time.sleep(min(interval * 2, 30))
-                break
-            checkpoint_path.write_text(f"{sequence}\n", encoding="utf-8")
-        time.sleep(interval)
+            event_bytes = len(json.dumps(event, separators=(",", ":")))
+            if pending and (len(pending) >= 200 or pending_bytes + event_bytes > 750_000):
+                if not flush():
+                    failed = True
+                    break
+            pending.append(event)
+            pending_bytes += event_bytes
+            pending_last = sequence
+        if not failed:
+            failed = not flush()
+        if failed:
+            time.sleep(min(interval * 2, 30))
+        else:
+            time.sleep(interval)
 
 
 if __name__ == "__main__":

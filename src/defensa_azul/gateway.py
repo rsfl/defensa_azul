@@ -15,13 +15,21 @@ from .event_store import JsonlEventStore
 from .integrations import redact
 from .models import ActionProposal, AuditEvent
 from .policy import SafetyGate
+from .range_sensors import (
+    normalize_range_linux_auth,
+    normalize_range_nginx,
+    normalize_range_zeek_conn,
+)
 from .reporting import build_report
 from .sensors import NORMALIZERS
+from .shirudo_php_denial import normalize_php_upload_denial
+from .zeek_http import normalize_zeek_http
 
 
 MAX_BODY_BYTES = 1_048_576
 ENDPOINT_EVENT_TYPES = frozenset({
     "defense.endpoint.heartbeat", "defense.endpoint.windows_event",
+    "defense.endpoint.linux_event",
     "defense.action.result", "defense.rollback",
 })
 _cache_init_lock = threading.Lock()
@@ -48,9 +56,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if not hasattr(self.server, "event_ids_lock"):
             with _cache_init_lock:
                 if not hasattr(self.server, "event_ids_lock"):
-                    self.server.event_ids = {  # type: ignore[attr-defined]
-                        item.get("event_id") for item in self.event_store.read()
-                    }
+                    self.server.event_ids = self.event_store.event_ids()  # type: ignore[attr-defined]
                     self.server.event_ids_lock = threading.Lock()  # type: ignore[attr-defined]
         with self.server.event_ids_lock:  # type: ignore[attr-defined]
             event_id = event["event_id"]
@@ -59,6 +65,26 @@ class GatewayHandler(BaseHTTPRequestHandler):
             appended = self.event_store.append(event)
             self.server.event_ids.add(event_id)  # type: ignore[attr-defined]
             return True, appended
+
+    def _append_unique_many(self, events: list[dict[str, Any]]) -> int:
+        # Initialize the same ID cache used by single-event ingestion.
+        if not hasattr(self.server, "event_ids_lock"):
+            with _cache_init_lock:
+                if not hasattr(self.server, "event_ids_lock"):
+                    self.server.event_ids = self.event_store.event_ids()  # type: ignore[attr-defined]
+                    self.server.event_ids_lock = threading.Lock()  # type: ignore[attr-defined]
+        with self.server.event_ids_lock:  # type: ignore[attr-defined]
+            fresh = []
+            fresh_ids = set()
+            for event in events:
+                event_id = event["event_id"]
+                if event_id not in self.server.event_ids and event_id not in fresh_ids:  # type: ignore[attr-defined]
+                    fresh.append(event)
+                    fresh_ids.add(event_id)
+            if fresh:
+                self.event_store.append_many(fresh)
+                self.server.event_ids.update(fresh_ids)  # type: ignore[attr-defined]
+            return len(fresh)
 
     def _reply(self, status: HTTPStatus, body: dict[str, Any]) -> None:
         encoded = json.dumps(body, sort_keys=True).encode("utf-8")
@@ -87,7 +113,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     {"error": "forbidden" if role else "unauthorized"})
         return False
 
-    def _body(self) -> dict[str, Any]:
+    def _body(self, *, allow_list: bool = False) -> dict[str, Any] | list[dict[str, Any]]:
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError as exc:
@@ -98,6 +124,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             value = json.loads(self.rfile.read(length))
         except json.JSONDecodeError as exc:
             raise ValueError("body is not valid JSON") from exc
+        if allow_list and isinstance(value, list):
+            if not 1 <= len(value) <= 200 or not all(isinstance(item, dict) for item in value):
+                raise ValueError("batch must contain 1-200 JSON objects")
+            return value
         if not isinstance(value, dict):
             raise ValueError("body must be a JSON object")
         return value
@@ -134,10 +164,15 @@ class GatewayHandler(BaseHTTPRequestHandler):
             if not run_id or not target_id:
                 self._reply(HTTPStatus.BAD_REQUEST, {"error": "run_id and target_id are required"})
                 return
+            # Actions expire quickly; loading the entire audit history on each
+            # endpoint poll can make a valid block arrive after its deadline.
+            latest = self.event_store.latest_sequence()
             events = [
                 event
-                for event in self.event_store.read()
-                if event.get("run_id") == run_id and event.get("target_id") == target_id
+                for event in self.event_store.read_run(
+                    run_id, after_sequence=max(0, latest - 10000)
+                )
+                if event.get("target_id") == target_id
             ]
             self._reply(HTTPStatus.OK, {"events": pending_action_events(events, action_type)})
             return
@@ -147,8 +182,86 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if not self._require_role("operator", "endpoint"):
             return
         try:
-            body = self._body()
             parsed = urlparse(self.path)
+            batch_routes = {
+                "/v1/sensors/zeek-http",
+                "/v1/sensors/range-zeek-conn",
+                "/v1/sensors/range-nginx-access",
+                "/v1/sensors/range-linux-auth",
+            }
+            body = self._body(allow_list=parsed.path in batch_routes)
+            if parsed.path in batch_routes - {"/v1/sensors/zeek-http"}:
+                if not self._require_role("operator"):
+                    return
+                query = parse_qs(parsed.query)
+                run_id = query.get("run_id", [""])[0]
+                target_id = query.get("target_id", [""])[0]
+                if not run_id or not target_id:
+                    raise ValueError("run_id and target_id are required")
+                if parsed.path == "/v1/sensors/range-zeek-conn":
+                    target_ip = query.get("target_ip", [""])[0]
+                    if target_ip != {
+                        "linux-server01": os.environ.get("DEFENSA_RANGE_LINUX_IP", ""),
+                        "nginx-server01": os.environ.get("DEFENSA_RANGE_NGINX_IP", ""),
+                    }.get(target_id):
+                        raise ValueError("target_ip does not match the declared range target")
+                    normalizer = lambda item: normalize_range_zeek_conn(
+                        item, run_id, target_ip=target_ip, target_id=target_id
+                    )
+                elif parsed.path == "/v1/sensors/range-nginx-access":
+                    normalizer = lambda item: normalize_range_nginx(item, run_id, target_id=target_id)
+                else:
+                    normalizer = lambda item: normalize_range_linux_auth(item, run_id, target_id=target_id)
+                records = body if isinstance(body, list) else [body]
+                events = [normalizer(item) for item in records]
+                if any(event is None for event in events):
+                    raise ValueError("invalid or out-of-scope range sensor record")
+                if isinstance(body, list):
+                    created_count = self._append_unique_many([redact(event) for event in events])
+                    self._reply(
+                        HTTPStatus.CREATED if created_count else HTTPStatus.OK,
+                        {"created": created_count, "duplicates": len(events) - created_count},
+                    )
+                else:
+                    created, result = self._append_unique(redact(events[0]))
+                    self._reply(HTTPStatus.CREATED if created else HTTPStatus.OK, result)
+                return
+            if parsed.path == "/v1/sensors/zeek-http":
+                if not self._require_role("operator"):
+                    return
+                query = parse_qs(parsed.query)
+                run_id = query.get("run_id", [""])[0]
+                target_ip = query.get("target_ip", [""])[0]
+                target_id = query.get("target_id", [""])[0]
+                if not run_id or not target_ip or not target_id:
+                    raise ValueError("run_id, target_ip, and target_id are required")
+                records = body if isinstance(body, list) else [body]
+                events = [normalize_zeek_http(record, run_id, target_ip=target_ip, target_id=target_id)
+                          for record in records]
+                if any(event is None for event in events):
+                    raise ValueError("Zeek HTTP record is missing a UID, timestamp, or scoped destination")
+                if isinstance(body, list):
+                    created_count = self._append_unique_many([redact(event) for event in events])
+                    self._reply(HTTPStatus.CREATED if created_count else HTTPStatus.OK,
+                                {"created": created_count, "duplicates": len(events) - created_count})
+                else:
+                    created, result = self._append_unique(redact(events[0]))
+                    self._reply(HTTPStatus.CREATED if created else HTTPStatus.OK, result)
+                return
+            if parsed.path == "/v1/sensors/shirudo-php-denial":
+                if not self._require_role("operator"):
+                    return
+                query = parse_qs(parsed.query)
+                run_id = query.get("run_id", [""])[0]
+                target_id = query.get("target_id", [""])[0]
+                if not run_id or not target_id:
+                    raise ValueError("run_id and target_id are required")
+                event = normalize_php_upload_denial(body, run_id, target_id)
+                if event is None:
+                    raise ValueError("no scoped PHP EACCES denial in evidence")
+                created, result = self._append_unique(redact(event))
+                self._reply(HTTPStatus.CREATED if created else HTTPStatus.OK, result)
+                return
             if parsed.path.startswith("/v1/sensors/"):
                 sensor = parsed.path.rsplit("/", 1)[-1]
                 run_id = parse_qs(parsed.query).get("run_id", [None])[0]
@@ -214,8 +327,14 @@ def main() -> None:
     endpoint_token = os.environ.get("DEFENSA_ENDPOINT_TOKEN", "")
     if not endpoint_token or hmac.compare_digest(token, endpoint_token):
         raise SystemExit("DEFENSA_ENDPOINT_TOKEN must be set and differ from DEFENSA_GATEWAY_TOKEN")
+    event_store = JsonlEventStore(os.environ.get("DEFENSA_EVENT_STORE", "data/events.jsonl"))
+    # Readiness must include the deduplication index. A lazy cold scan can
+    # otherwise hold the first live sensor request for many seconds.
+    event_ids = event_store.event_ids()
     server = ThreadingHTTPServer((host, port), GatewayHandler)
-    server.event_store = JsonlEventStore(os.environ.get("DEFENSA_EVENT_STORE", "data/events.jsonl"))
+    server.event_store = event_store
+    server.event_ids = event_ids
+    server.event_ids_lock = threading.Lock()
     server.policy_path = Path(os.environ.get("DEFENSA_POLICY", "policies/global.json"))
     server.bearer_token = token
     server.endpoint_token = endpoint_token
