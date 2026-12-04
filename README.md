@@ -43,6 +43,15 @@ flowchart LR
 
 To adapt the lab, declare each target and its policy, deploy only the collectors needed for that target, confirm events and findings in observe mode, then separately validate any executor and rollback before enabling enforcement. See the [gateway](#gateway), [Windows agent](#windows-endpoint-agent), and [Linux action contract](#linux-defensive-actions) sections below. Splunk receives evidence; it does not install Defensa actions.
 
+### Two ways a request could be stopped
+
+| Path | When the decision happens | What this lab demonstrated |
+|---|---|---|
+| **Preloaded prevention (Shirudo)** | A signed policy already on the Linux target checks the attempted operation. A matching operation can be refused immediately, before a Defensa finding exists. | The CaseDrop off/on controls showed the tested PHP file write succeeded without `app-sandbox` and was refused with it loaded. The exact kernel decision latency was not measured. |
+| **Response after a Defensa finding** | A target event reaches Defensa; a finding may lead to a typed proposal, policy decision, and a separately deployed executor with rollback. A newly installed rule can affect later requests. | This is the intended dynamic response path. The current Windows agent rejects blocking, and the repository has no Linux nftables executor. The CaseDrop run produced findings but no Defensa-installed action. |
+
+For a fast attacker, a response installed after detection cannot undo an earlier login or request. Compare the target event, finding creation, policy decision, action installation, and first stopped request as separate timestamps. Keep source identity, target scope, and rollback checks even when reducing latency.
+
 ## Run locally
 
 ```bash
