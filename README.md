@@ -14,6 +14,35 @@ The pilot policy defines the following actions:
 
 Active response is intentionally narrow. Defensa Azul does not expose a generic shell, does not execute arbitrary model output, and does not permanently modify targets by default.
 
+## How the pieces work in a cloned lab
+
+Defensa Azul starts in **observe mode**. A target agent or scoped log adapter sends an event with a target ID and event ID. Defensa records the evidence, correlates it into a finding and incident when a rule matches, and exports the audit trail to Splunk. A response proposal is a separate step: the target policy checks its scope, evidence, lifetime, and rollback before any executor may act. A finding, an allowed proposal, and an installed action are different outcomes.
+
+```mermaid
+flowchart LR
+    W["Windows agent<br/>Security events; observe only"] --> I["Defensa ingestion<br/>target and event IDs"]
+    L["Linux agent<br/>SSH auth; observe only"] --> I
+    X["Scoped log adapters<br/>for example Zeek or web logs"] --> I
+    I --> A["Hash-chained audit events"]
+    A --> D["Detections and correlation"]
+    D --> F["Finding + incident"]
+    F --> S["Splunk + reports<br/>analyst review"]
+    D --> P["Optional typed response proposal"]
+    P --> G["Target policy gate"]
+    G -->|observe or denied| R["Record recommendation<br/>no target action"]
+    G -.->|only with a deployed executor| E["Bounded action + rollback<br/>pilot capability only here"]
+    R --> S
+    E --> A
+```
+
+| Target path | What a clone can use now | Action status |
+|---|---|---|
+| Windows host | Windows endpoint agent forwards events to Defensa. | Observe only. The firewall action contract exists, but the installer and agent reject blocking until independent rollback is validated. |
+| Linux host | Linux agent forwards SSH authentication events; scoped adapters can ingest other supported logs. | Observe only. The `linux_nftables_block` policy gate validates a proposed rule and rollback contract, but this repository has no nftables executor. |
+| Two named pilot containers | The original pilot supports a short `suspend_process` action under explicit target policy. | This is a narrow pilot capability, not a default for cloned targets. |
+
+To adapt the lab, declare each target and its policy, deploy only the collectors needed for that target, confirm events and findings in observe mode, then separately validate any executor and rollback before enabling enforcement. See the [gateway](#gateway), [Windows agent](#windows-endpoint-agent), and [Linux action contract](#linux-defensive-actions) sections below. Splunk receives evidence; it does not install Defensa actions.
+
 ## Run locally
 
 ```bash
@@ -40,6 +69,22 @@ The full test suite currently expects a Linux-like runtime for modules that use 
 [Shirudo](https://github.com/shirudo-dev/shirudo) is a Linux security platform that uses signed BPF programs, called *upatches*, for runtime observation and narrowly scoped enforcement. In this lab, its `app-sandbox` upatch was the **enforcement layer**: it could refuse the PHP file write on the protected guest. Defensa Azul was the **monitoring and correlation layer**: it received evidence of the refused write, created a finding and incident, and sent those records to Splunk. [Shirudo's documentation](https://docs.shirudo.dev/) describes the platform and its target requirements.
 
 Shirudo is one example of the broader Defensa Azul integration goal. Defensa should be adaptable to other defensive technologies through scoped adapters that preserve the source event, target identity, decision, and timestamps, then apply Defensa's policy and reporting workflow. The CaseDrop exercise validates the specific Shirudo and Apache monitoring path described below; it does not establish that other products are already integrated or that Defensa can control Shirudo's policy.
+
+With Shirudo, the Linux target has a **separate enforcement path**. An operator loads Shirudo's signed policy before the request. If it refuses an operation, the application can log the failure; a scoped collector can pair that log with a policy-status sample and a target-effect check for Defensa. Defensa then records a monitoring finding. It does not load the Shirudo policy, and the finding is not the block itself.
+
+```mermaid
+flowchart LR
+    Q["Request to Linux app"] --> T["Attempted target operation"]
+    H["Shirudo signed policy<br/>loaded beforehand"] -->|independent enforcement| T
+    T -->|refused operation| V["App error + target-effect check"]
+    H -->|policy-status sample| C["Bounded collector"]
+    V --> C
+    C --> O["Defensa observation"]
+    O --> F["Monitoring finding + incident"]
+    F --> S["Audit trail + Splunk"]
+```
+
+This is the tested CaseDrop integration pattern, not a generic Shirudo control interface. The Shirudo host and signed policy must be set up separately; cloning Defensa alone provides neither. The [integration guide](docs/shirudo-integration.md) gives the adapter inputs and current evidence limits.
 
 We tested CaseDrop, an intentionally unsafe PHP upload app, on an isolated Shirudo-protected Linux guest. The same controlled upload ran with Shirudo's signed `app-sandbox` policy **off → on → off → on**. The PHP marker executed in both off phases. In both on phases, the PHP write was refused, the destination file was absent, and Apache logged `Permission denied`. Benign text uploads worked in every phase. This was a CaseDrop test, **not** a test of either PHP2Shell CVE.
 
