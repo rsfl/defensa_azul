@@ -37,6 +37,10 @@ The full test suite currently expects a Linux-like runtime for modules that use 
 
 ## Shirudo and Defensa: what the lab showed
 
+[Shirudo](https://github.com/shirudo-dev/shirudo) is a Linux security platform that uses signed BPF programs, called *upatches*, for runtime observation and narrowly scoped enforcement. In this lab, its `app-sandbox` upatch was the **enforcement layer**: it could refuse the PHP file write on the protected guest. Defensa Azul was the **monitoring and correlation layer**: it received evidence of the refused write, created a finding and incident, and sent those records to Splunk. [Shirudo's documentation](https://docs.shirudo.dev/) describes the platform and its target requirements.
+
+Shirudo is one example of the broader Defensa Azul integration goal. Defensa should be adaptable to other defensive technologies through scoped adapters that preserve the source event, target identity, decision, and timestamps, then apply Defensa's policy and reporting workflow. The CaseDrop exercise validates the specific Shirudo and Apache monitoring path described below; it does not establish that other products are already integrated or that Defensa can control Shirudo's policy.
+
 We tested CaseDrop, an intentionally unsafe PHP upload app, on an isolated Shirudo-protected Linux guest. The same controlled upload ran with Shirudo's signed `app-sandbox` policy **off → on → off → on**. The PHP marker executed in both off phases. In both on phases, the PHP write was refused, the destination file was absent, and Apache logged `Permission denied`. Benign text uploads worked in every phase. This was a CaseDrop test, **not** a test of either PHP2Shell CVE.
 
 | Phase | `app-sandbox` | PHP result | Live Defensa finding |
