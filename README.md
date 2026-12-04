@@ -35,11 +35,47 @@ PYTHONPATH=src python3 -m py_compile src/defensa_azul/gateway.py src/defensa_azu
 
 The full test suite currently expects a Linux-like runtime for modules that use `fcntl` and POSIX process signals.
 
-For Shirudo Linux telemetry, the [integration guide](docs/shirudo-integration.md) covers scoped, observation-only ingestion of `kernel-obs` map snapshots and status keepalives. That OTLP path has unit tests but has not been validated against a live target. A separate PHP error adapter was tested against a real Shirudo-protected CaseDrop guest and indexed a correlated `EACCES` observation in Splunk; it is not a native Shirudo denial stream or a continuous deployed collector.
+## Shirudo and Defensa: what the lab showed
 
-## Shirudo and Defensa evidence in Splunk
+We tested CaseDrop, an intentionally unsafe PHP upload app, on an isolated Shirudo-protected Linux guest. The same controlled upload ran with Shirudo's signed `app-sandbox` policy **off → on → off → on**. The PHP marker executed in both off phases. In both on phases, the PHP write was refused, the destination file was absent, and Apache logged `Permission denied`. Benign text uploads worked in every phase. This was a CaseDrop test, **not** a test of either PHP2Shell CVE.
 
-These are actual Splunk Search screenshots from a separate replay instance containing **42 preserved events** from the 26 November 2026 CaseDrop control run. The `shirudo` index holds 36 guest-source records indexed later as historical backfill; the six `defense` records include live Defensa observations, findings, and incidents from the original run. Replaying them gives new Splunk index times. This experiment tested CaseDrop's unsafe PHP upload, not a PHP2Shell CVE.
+| Phase | `app-sandbox` | PHP result | Live Defensa finding |
+|---|---|---|---|
+| A | Off | Marker executed | None |
+| B | On | Write denied; file absent | One |
+| C | Off | Marker executed | None |
+| D | On | Write denied; file absent | One |
+
+| Component | What it did in the protected phases B and D |
+|---|---|
+| **Shirudo** | Its policy was loaded before the request and refused the tested PHP file write. The off/on controls support that narrow block conclusion. |
+| **Defensa Azul** | A bounded collector sent the Apache error with a nearby Shirudo status sample and file-absence check to Defensa. Defensa created **two live monitoring findings and two incidents**. It did not install a response action. |
+| **Splunk** | Indexed the Defensa records and later received the guest evidence. A correlation search returned **two rows**, one per protected upload attempt. Splunk displayed the finding and its supporting records; this search was not a separate Splunk alert. |
+
+```mermaid
+flowchart LR
+    A["CaseDrop PHP upload"] --> B["PHP file write"]
+    S["Shirudo app-sandbox<br/>loaded before request"] -->|refuses protected write| B
+    B -->|EACCES; file absent| C["Apache error + target check"]
+    C --> D["Collector adds Shirudo status sample"]
+    S -->|status sample| D
+    D --> E["Defensa observation"]
+    E --> F["Defensa finding + incident"]
+    S -->|verified control summary| G["Splunk: guest evidence<br/>historical backfill"]
+    C --> G
+    E --> H["Splunk: Defensa records"]
+    F --> H
+    G --> I["Splunk correlation search<br/>B and D returned"]
+    H --> I
+```
+
+This diagram is the **protected request path**. The guest evidence and Defensa records were later replayed into a separate Splunk instance for the screenshots below: **42 preserved events** total. In the original run, the 36 guest records were indexed as historical backfill; the six Defensa records came from the live observation and finding path. Replay `_indextime` cannot measure the original detection or analyst-delivery delay. The two findings were created **18.5 and 10.2 seconds** after their respective Apache errors; the original Splunk index times were **33.1 and 45.1 seconds** after those errors.
+
+**Attribution limit:** Shirudo does produce status and `kernel-obs` telemetry, but this build did not emit a native record for each denied PHP write. Defensa's finding therefore says `correlated_not_native`: Apache `EACCES`, a nearby loaded-policy sample, and file absence support the conclusion, while the off/on controls supply the stronger target-effect test. The [integration guide](docs/shirudo-integration.md) explains the separate OTLP adapter, which has unit tests but has not been validated against a live target, and the bounded PHP error adapter used here. Neither adapter is a durable production collector yet.
+
+### Splunk Search evidence
+
+These are actual Search screenshots from the separate replay instance. Each query is included under `docs/splunk/` so the view can be reproduced after importing the historical events.
 
 ![Splunk search with two correlated protected phases](docs/assets/splunk-shirudo-three-layer.png)
 
