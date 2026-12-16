@@ -188,6 +188,8 @@ PYTHONPATH=src python3 -m defensa_azul.cli --event-store data/events.jsonl sugge
 
 The draft cites its source event, starts in `observe` mode, and contains no allowed actions. Review endpoint ownership and the proposed controls before adding the target to a policy. Discovery reports are self-reported facts, not authorization for enforcement.
 
+To exercise this path with two Ubuntu containers and optionally the current Windows host, see the [local discovery lab](docs/discovery-lab.md).
+
 The local launcher creates that tunnel and selects the restricted agent:
 
 ```bash
