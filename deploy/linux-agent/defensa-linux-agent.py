@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import re
 import subprocess
 import time
@@ -110,6 +111,33 @@ def heartbeat(run_id: str, target_id: str) -> dict:
     }
 
 
+def discovery(run_id: str, target_id: str) -> dict:
+    """Report bounded local facts without names, addresses, accounts, or secrets."""
+    now = utc_now()
+    payload = {
+        "os_family": "linux",
+        "architecture": platform.machine()[:64] or "unknown",
+        "capabilities": ["ssh_auth_events"],
+        "agent_version": "0.1.0",
+    }
+    digest = hashlib.sha256(
+        json.dumps([run_id, target_id, payload], sort_keys=True).encode()
+    ).hexdigest()
+    return {
+        "schema_version": "1.0.0",
+        "event_id": "linux-discovery-" + digest,
+        "event_type": "defense.endpoint.discovery",
+        "time": now,
+        "observed_time": now,
+        "run_id": run_id,
+        "target_id": target_id,
+        "actor": {"type": "sensor", "id": "defensa-linux-agent"},
+        "severity": "info",
+        "evidence_ids": [],
+        "payload": payload,
+    }
+
+
 def main() -> None:
     url = os.environ["DEFENSA_GATEWAY_URL"]
     token = os.environ["DEFENSA_ENDPOINT_TOKEN"]
@@ -118,8 +146,12 @@ def main() -> None:
     interval = max(1.0, float(os.environ.get("DEFENSA_LINUX_AGENT_POLL_SECONDS", "3")))
     cursor = STATE.read_text(encoding="utf-8").strip() if STATE.exists() else None
     heartbeat_due = 0.0
+    discovery_due = 0.0
     while True:
         try:
+            if time.monotonic() >= discovery_due:
+                send(url, token, discovery(run_id, target_id))
+                discovery_due = time.monotonic() + 3600
             if time.monotonic() >= heartbeat_due:
                 send(url, token, heartbeat(run_id, target_id))
                 heartbeat_due = time.monotonic() + 60

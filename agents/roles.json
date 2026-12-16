@@ -2,6 +2,13 @@
   "version": "0.1.0",
   "roles": [
     {
+      "id": "endpoint-discovery",
+      "skill": "endpoint-discovery",
+      "purpose": "Review bounded endpoint facts and draft observe-only target policy for operator approval.",
+      "may_propose_actions": false,
+      "may_approve_actions": false
+    },
+    {
       "id": "triage-coordinator",
       "skill": "ctf-evidence-analysis",
       "purpose": "Correlate observations, open incidents, and dispatch bounded analysis work.",

@@ -85,6 +85,24 @@ class GatewaySecurityTests(unittest.TestCase):
         self.assertEqual(200, self.request("/v1/events", "endpoint-test-token", body)[0])
         self.assertEqual(1, len(self.server.event_store.read()))
 
+    def test_target_bound_endpoint_cannot_impersonate_another_host(self):
+        self.server.endpoint_tokens = {"host-a": "a" * 32, "host-b": "b" * 32}
+        self.server.endpoint_token = ""
+        body = {
+            "event_type": "defense.endpoint.discovery",
+            "actor": {"type": "sensor", "id": "defensa-linux-agent"},
+            "payload": {"os_family": "linux", "architecture": "x86_64",
+                        "capabilities": ["ssh_auth_events"], "agent_version": "0.1.0"},
+            "run_id": "r", "target_id": "host-b",
+        }
+        self.assertEqual(403, self.request("/v1/events", "a" * 32, body)[0])
+        self.assertEqual(403, self.request("/v1/actions?run_id=r&target_id=host-b", "a" * 32)[0])
+        self.assertEqual(401, self.request("/v1/events", "endpoint-test-token", body)[0])
+        body["target_id"] = "host-a"
+        self.assertEqual(201, self.request("/v1/events", "a" * 32, body)[0])
+        body["payload"]["mode"] = "enforce"
+        self.assertEqual(400, self.request("/v1/events", "a" * 32, body)[0])
+
     def test_operator_proposal_still_runs_through_policy(self):
         proposal = json.loads(Path("examples/proposal.json").read_text(encoding="utf-8"))
         status, decision = self.request("/v1/proposals", "operator-test-token", proposal)

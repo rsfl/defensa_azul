@@ -1,6 +1,6 @@
 # Linux operator-host monitor
 
-`defensa-linux-agent.py` monitors a Linux **operator host**. It sends a heartbeat and structured SSH authentication outcomes to the authenticated Defensa gateway. It does not read command arguments, send raw journal messages, monitor Shirudo's inner target, or execute blocks. Use a distinct `DEFENSA_RUN_ID` and `DEFENSA_TARGET_ID` for this host so its administrative logins cannot be attributed to an attacker framework.
+`defensa-linux-agent.py` monitors a Linux **operator host**. It sends a heartbeat, bounded endpoint discovery, and structured SSH authentication outcomes to the authenticated Defensa gateway. It does not read command arguments, send raw journal messages, monitor Shirudo's inner target, or execute blocks. Use a distinct `DEFENSA_RUN_ID` and `DEFENSA_TARGET_ID` for this host so its administrative logins cannot be attributed to an attacker framework.
 
 The service reads the `ssh` service journal, covering both `sshd` and Ubuntu 26's `sshd-session` tags, from its saved cursor. On its first start it begins at the latest record, so it does not backfill old logins. A retry uses the same event ID and the gateway deduplicates it. The service's configuration file must be root-owned mode `0600`; it normally contains the endpoint token. In the isolated operator02 lab, a Windows loopback SSH tunnel adds the token on the Windows side, so the guest configuration uses a nonsecret placeholder.
 

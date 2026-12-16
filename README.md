@@ -149,9 +149,15 @@ These are actual Search screenshots from the separate replay instance. Each quer
 
 ## Gateway
 
-Set two distinct long random tokens through a secret manager and bind to loopback by default. The operator token can read reports and submit proposals. Endpoint tokens can ingest sensor and endpoint events and read the action queue; they cannot submit proposals or create policy decisions. Endpoint tokens are shared across endpoints and do not establish per-target identity.
+Set distinct long random tokens through a secret manager and bind to loopback by default. The operator token can read reports and submit proposals. Endpoint tokens can ingest events and read the action queue; they cannot submit proposals or create policy decisions. For per-target identity, configure `DEFENSA_ENDPOINT_TOKENS_FILE` with a private JSON file mapping target IDs to unique tokens of at least 32 characters. This disables the legacy shared endpoint token, and each endpoint can only report events and poll actions for its own target ID. Store the file outside the repository and mount it read-only when using Compose.
 
 Existing installations must generate a new endpoint token, configure it on the gateway as `DEFENSA_ENDPOINT_TOKEN`, and update the forwarder and Windows agents to use that token. Keep the operator token off endpoint hosts. These credentials travel as bearer tokens: use HTTPS or a trusted encrypted tunnel between hosts.
+
+The shared token remains available for existing installations. New installations should use the target-bound file. Example file content (replace every placeholder with a unique random secret):
+
+```json
+{"linux-host01":"replace-with-at-least-32-random-characters","win-client01":"replace-with-another-32-random-characters"}
+```
 
 ```bash
 export DEFENSA_GATEWAY_TOKEN='replace-through-a-secret-manager'
@@ -165,12 +171,22 @@ Endpoints:
 - `GET /v1/events?run_id=...` — authenticated audit events.
 - `GET /v1/actions?run_id=...&target_id=...&action_type=...` — authenticated pending action queue for endpoint agents.
 - `GET /v1/report?run_id=...` — authenticated generated report.
-- `POST /v1/events` — restricted to endpoint heartbeat, Windows event, action-result and rollback events. Proposals and policy decisions cannot be submitted through this endpoint.
+- `POST /v1/events` — restricted to endpoint heartbeat, discovery, Linux/Windows event, action-result and rollback events. Proposals and policy decisions cannot be submitted through this endpoint.
 - `POST /v1/proposals` — authenticated proposal creation and policy evaluation; never executes an action.
 
 OpenCode uses `.opencode/tools/defensa.ts` and the skills under `.opencode/skills/`. Set `DEFENSA_GATEWAY_URL` and `DEFENSA_GATEWAY_TOKEN` in the local OpenCode environment. Do not make the gateway public; use WireGuard/Tailscale or an SSH tunnel to the cloud provider and keep it bound to a private interface.
 
 The skill set covers target onboarding, detection triage, evidence and exploit analysis, response planning, safety review, incident reporting, and reviewed knowledge curation. Skill identifiers retain their original `ctf-` prefix for compatibility; their workflows are written for general authorized defensive operations. Third-party provenance is recorded in `THIRD_PARTY_NOTICES.md`.
+
+## Endpoint discovery and policy drafts
+
+The Linux and Windows agents report a small, bounded set of OS and collection capabilities as `defense.endpoint.discovery` events. They do not scan the network or send hostnames, addresses, accounts, or secrets as part of discovery. The `endpoint-discovery` skill guides an operator through reviewing a report. Generate a draft from stored evidence with:
+
+```bash
+PYTHONPATH=src python3 -m defensa_azul.cli --event-store data/events.jsonl suggest-policy --run-id <run-id> --target-id <target-id> --output policy-draft.json
+```
+
+The draft cites its source event, starts in `observe` mode, and contains no allowed actions. Review endpoint ownership and the proposed controls before adding the target to a policy. Discovery reports are self-reported facts, not authorization for enforcement.
 
 The local launcher creates that tunnel and selects the restricted agent:
 

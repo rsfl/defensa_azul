@@ -202,6 +202,39 @@ function Send-Heartbeat {
     }
 }
 
+function Send-Discovery {
+    $now = Get-UtcIso
+    $capabilities = @()
+    try {
+        Get-WinEvent -ListLog 'Security' -ErrorAction Stop | Out-Null
+        $capabilities += 'windows_security_events'
+    } catch {
+        Write-Warning "Security event log is unavailable for discovery"
+    }
+    $architecture = [string]$env:PROCESSOR_ARCHITECTURE
+    if ([string]::IsNullOrWhiteSpace($architecture)) { $architecture = 'unknown' }
+    $payload = @{
+        os_family = 'windows'
+        architecture = $architecture.Substring(0, [Math]::Min(64, $architecture.Length))
+        capabilities = @($capabilities)
+        agent_version = '0.1.0'
+    }
+    $material = "$RunId|$TargetId|$($payload.os_family)|$($payload.architecture)|$($capabilities -join ',')"
+    Send-DefensaEvent @{
+        schema_version = '1.0.0'
+        event_id = New-StableId 'evt-discovery' $material
+        event_type = 'defense.endpoint.discovery'
+        time = $now
+        observed_time = $now
+        run_id = $RunId
+        target_id = $TargetId
+        actor = @{ type = 'agent'; id = "defensa-windows-agent@$TargetId" }
+        severity = 'info'
+        evidence_ids = @()
+        payload = $payload
+    }
+}
+
 function Get-NewEvents {
     param([hashtable]$State)
     $all = New-Object System.Collections.Generic.List[object]
@@ -626,6 +659,12 @@ function Invoke-PendingRollbacks {
 Write-Host "Starting Defensa Azul Windows agent for $TargetId -> $GatewayUrl"
 Write-Host "Blocking enabled: $([bool]$EnableBlocking)"
 try {
+    Send-Discovery
+} catch {
+    Write-Warning "Failed to send startup discovery: $($_.Exception.Message)"
+}
+$nextDiscovery = [DateTime]::UtcNow.AddHours(1)
+try {
     Send-Heartbeat (Read-State)
 } catch {
     Write-Warning "Failed to send startup heartbeat: $($_.Exception.Message)"
@@ -653,6 +692,14 @@ do {
         }
     }
     Write-State $state
+    if ([DateTime]::UtcNow -ge $nextDiscovery) {
+        try {
+            Send-Discovery
+        } catch {
+            Write-Warning "Failed to send periodic discovery: $($_.Exception.Message)"
+        }
+        $nextDiscovery = [DateTime]::UtcNow.AddHours(1)
+    }
     if ([DateTime]::UtcNow -ge $nextHeartbeat) {
         try {
             Send-Heartbeat $state

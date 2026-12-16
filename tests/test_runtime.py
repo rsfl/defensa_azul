@@ -4,6 +4,15 @@ from defensa_azul.runtime import AgentRegistry
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_discovery_routes_to_non_approving_reviewer(self):
+        registry = AgentRegistry.from_file("agents/roles.json")
+        work = registry.dispatch({
+            "event_type": "defense.endpoint.discovery", "event_id": "evt-discovery",
+            "run_id": "run-1", "target_id": "host-a",
+        })
+        self.assertEqual(["endpoint-discovery"], [item.role_id for item in work])
+        self.assertFalse(registry.roles["endpoint-discovery"].may_approve_actions)
+
     def test_incident_dispatches_three_independent_analysts(self):
         registry = AgentRegistry.from_file("agents/roles.json")
         work = registry.dispatch(
