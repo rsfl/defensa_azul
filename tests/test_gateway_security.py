@@ -51,7 +51,7 @@ class GatewaySecurityTests(unittest.TestCase):
                 return error.code, json.load(error)
 
     def test_endpoint_cannot_forge_policy_events_or_submit_proposals(self):
-        for event_type in ("defense.decision", "defense.proposal"):
+        for event_type in ("defense.decision", "defense.proposal", "defense.policy.candidate"):
             body = {"event_type": event_type, "actor": {"id": "forged"},
                     "payload": {"status": "allowed"}, "run_id": "run"}
             for token in ("endpoint-test-token", "operator-test-token"):
@@ -89,6 +89,7 @@ class GatewaySecurityTests(unittest.TestCase):
         self.server.endpoint_tokens = {"host-a": "a" * 32, "host-b": "b" * 32}
         self.server.endpoint_token = ""
         body = {
+            "event_id": "discovery-host-a-1",
             "event_type": "defense.endpoint.discovery",
             "actor": {"type": "sensor", "id": "defensa-linux-agent"},
             "payload": {"os_family": "linux", "architecture": "x86_64",
@@ -100,6 +101,10 @@ class GatewaySecurityTests(unittest.TestCase):
         self.assertEqual(401, self.request("/v1/events", "endpoint-test-token", body)[0])
         body["target_id"] = "host-a"
         self.assertEqual(201, self.request("/v1/events", "a" * 32, body)[0])
+        events = self.server.event_store.read()
+        self.assertEqual(["defense.endpoint.discovery", "defense.policy.candidate"],
+                         [event["event_type"] for event in events])
+        self.assertEqual("observe", events[1]["payload"]["policy_draft"]["mode"])
         body["payload"]["mode"] = "enforce"
         self.assertEqual(400, self.request("/v1/events", "a" * 32, body)[0])
 

@@ -180,7 +180,7 @@ The skill set covers target onboarding, detection triage, evidence and exploit a
 
 ## Endpoint discovery and policy drafts
 
-The Linux and Windows agents report a small, bounded set of OS and collection capabilities as `defense.endpoint.discovery` events. They do not scan the network or send hostnames, addresses, accounts, or secrets as part of discovery. The `endpoint-discovery` skill guides an operator through reviewing a report. Generate a draft from stored evidence with:
+The Linux and Windows agents report a small, bounded set of OS and collection capabilities as `defense.endpoint.discovery` events. They do not scan the network or send hostnames, addresses, accounts, or secrets as part of discovery. The gateway automatically records an evidence-linked `defense.policy.candidate` with an observe-only draft and no allowed actions. The `endpoint-discovery` skill guides an operator through reviewing it. Recreate a draft from stored evidence with:
 
 ```bash
 PYTHONPATH=src python3 -m defensa_azul.cli --event-store data/events.jsonl suggest-policy --run-id <run-id> --target-id <target-id> --output policy-draft.json

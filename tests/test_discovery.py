@@ -1,6 +1,6 @@
 import unittest
 
-from defensa_azul.discovery import suggest_policy, validate_discovery
+from defensa_azul.discovery import candidate_event, suggest_policy, validate_discovery
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -33,6 +33,23 @@ class DiscoveryTests(unittest.TestCase):
         report["payload"]["mode"] = "enforce"
         with self.assertRaises(ValueError):
             validate_discovery(report)
+
+    def test_requires_stable_source_event_id(self):
+        report = self.report()
+        del report["event_id"]
+        with self.assertRaises(ValueError):
+            validate_discovery(report)
+
+    def test_candidate_is_idempotent_and_never_enables_enforcement(self):
+        report = self.report()
+        first = candidate_event(report)
+        second = candidate_event(report)
+        self.assertEqual(first["event_id"], second["event_id"])
+        self.assertEqual("defense.policy.candidate", first["event_type"])
+        self.assertEqual([report["event_id"]], first["evidence_ids"])
+        self.assertEqual("endpoint_self_reported", first["payload"]["source_trust"])
+        self.assertEqual("observe", first["payload"]["policy_draft"]["mode"])
+        self.assertEqual([], first["payload"]["policy_draft"]["allowed_actions"])
 
     def test_does_not_mix_targets_or_runs(self):
         with self.assertRaises(ValueError):

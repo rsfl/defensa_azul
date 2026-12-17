@@ -11,7 +11,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from .actions import pending_action_events
-from .discovery import DISCOVERY_TYPE, validate_discovery
+from .discovery import DISCOVERY_TYPE, candidate_event, validate_discovery
 from .event_store import JsonlEventStore
 from .integrations import redact
 from .models import ActionProposal, AuditEvent
@@ -299,7 +299,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     return
                 if body.get("event_type") == DISCOVERY_TYPE:
                     validate_discovery(body)
-                created, result = self._append_unique(redact(AuditEvent(**body).to_dict()))
+                normalized = redact(AuditEvent(**body).to_dict())
+                created, result = self._append_unique(normalized)
+                if body.get("event_type") == DISCOVERY_TYPE:
+                    self._append_unique(candidate_event(normalized))
                 self._reply(HTTPStatus.CREATED if created else HTTPStatus.OK, result)
                 return
             if self.path == "/v1/proposals":
