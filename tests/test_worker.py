@@ -17,7 +17,43 @@ from defensa_azul.worker import (
 
 
 class WorkerTests(unittest.TestCase):
-    def test_rules_mode_opens_incident_without_model_or_proposal(self):
+    def test_rules_worker_grounds_proposal_in_discovered_host_benchmark_across_runs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = JsonlEventStore(root / "events.jsonl")
+            (root / "cis-control-index.json").write_text(json.dumps({
+                "schema_version": 1, "documents": [{
+                    "title": "CIS NGINX Benchmark", "version": "3.1.0",
+                    "source_sha256": "a" * 64,
+                    "controls": [{"id": "5.1.1", "page": 125,
+                                  "summary": "Review IP access rules for sensitive locations",
+                                  "topics": ["web_path_enumeration"]}],
+                }],
+            }), encoding="utf-8")
+            store.append({"event_id": "discovery-1", "event_type": "defense.endpoint.discovery",
+                          "run_id": "inventory", "target_id": "nginx-server01",
+                          "payload": {"os_family": "linux", "os_name": "ubuntu", "os_version": "22.04"}})
+            store.append({"event_id": "attack-1", "event_type": "defense.attack.detected",
+                          "run_id": "response", "target_id": "nginx-server01", "incident_id": "incident-1",
+                          "confidence": 0.9,
+                          "payload": {"attack_type": "web_path_enumeration", "source_ip": "172.27.0.5",
+                                      "distinct_values": 20, "signal_count": 20,
+                                      "classification_basis": "target-side-observations"}})
+            env = {"DEFENSA_ANALYSIS_MODE": "rules", "DEFENSA_RUN_ID": "response",
+                   "DEFENSA_EVENT_STORE": str(store.path),
+                   "DEFENSA_WORKER_CHECKPOINT": str(root / "checkpoint"),
+                   "DEFENSA_POLICY": "policies/global.json", "DEFENSA_WORKER_ONCE": "1"}
+            with patch.dict(os.environ, env, clear=True):
+                main()
+            proposals = [event for event in store.read() if event.get("event_type") == "defense.proposal"]
+            self.assertEqual(1, len(proposals))
+            reference = proposals[0]["payload"]["cis_guidance"]["host_benchmark_reference"]
+            self.assertEqual("3.0.0", reference["version"])
+            self.assertEqual("not_assessed", reference["assessment_status"])
+            self.assertEqual("5.1.1", proposals[0]["payload"]["cis_guidance"]
+                             ["benchmark_checks_to_review"][0]["id"])
+
+    def test_rules_mode_opens_incident_and_monitor_disposition_without_model_or_proposal(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             store = JsonlEventStore(root / "events.jsonl")
@@ -40,7 +76,7 @@ class WorkerTests(unittest.TestCase):
                     main()
                 analyze.assert_not_called()
                 recommend.assert_not_called()
-            self.assertEqual(["defense.attack.detected", "defense.incident.opened"],
+            self.assertEqual(["defense.attack.detected", "defense.incident.opened", "defense.response.disposition"],
                              [event["event_type"] for event in store.read()])
             self.assertGreater(int((root / "checkpoint").read_text()), 0)
 

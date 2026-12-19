@@ -55,6 +55,19 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual("observe", first["payload"]["policy_draft"]["mode"])
         self.assertEqual([], first["payload"]["policy_draft"]["allowed_actions"])
 
+    def test_local_benchmark_checks_remain_observe_only(self):
+        report = self.report()
+        index = {"documents": [{"title": "CIS Ubuntu Linux 22.04 LTS Benchmark",
+                                "version": "3.0.0", "source_sha256": "a" * 64,
+                                "controls": [{"id": "4.1.3", "page": 471,
+                                              "summary": "Review the default inbound firewall policy",
+                                              "topics": ["port_enumeration"]}]}]}
+        draft = candidate_event(report, index)["payload"]
+        self.assertEqual("4.1.3", draft["benchmark_checks_to_review"][0]["id"])
+        self.assertEqual("not_assessed", draft["benchmark_checks_to_review"][0]["assessment_status"])
+        self.assertEqual("observe", draft["policy_draft"]["mode"])
+        self.assertEqual([], draft["policy_draft"]["allowed_actions"])
+
     def test_does_not_mix_targets_or_runs(self):
         with self.assertRaises(ValueError):
             suggest_policy([self.report(target="host-b")], "run-1", "host-a")

@@ -195,6 +195,45 @@ class SafetyGate:
                     reasons.append("linux nftables rollback chain must match the action chain")
                 if str(proposal.rollback.get("rule_comment", "")) != rule_comment:
                     reasons.append("linux nftables rollback comment must match the action comment")
+        if proposal.action_type == "nginx_http_source_block":
+            try:
+                resource = json.loads(proposal.resource)
+            except (json.JSONDecodeError, TypeError):
+                resource = None
+            http_policy = target.get("nginx_http", {})
+            if not isinstance(resource, dict) or not isinstance(http_policy, dict):
+                reasons.append("Nginx block requires structured resource and target policy")
+            else:
+                src_ip = str(resource.get("src_ip", ""))
+                try:
+                    parsed_src = ip_address(src_ip)
+                except ValueError:
+                    parsed_src = None
+                allowed_sources = set(http_policy.get("allowed_sources", []))
+                protected_sources = set(http_policy.get("protected_sources", []))
+                if not allowed_sources or src_ip not in allowed_sources:
+                    reasons.append("source IP is not allowlisted for HTTP blocking")
+                if (src_ip in protected_sources or parsed_src is None
+                        or parsed_src.version != 4 or not parsed_src.is_private
+                        or parsed_src.is_loopback or parsed_src.is_link_local
+                        or parsed_src.is_multicast or parsed_src.is_unspecified):
+                    reasons.append("source IP is protected or outside private lab address space")
+                if not isinstance(resource.get("simulation"), bool):
+                    reasons.append("HTTP block must state whether evidence is simulated")
+                if resource.get("protocol") != "tcp" or resource.get("dst_port") != 80 or resource.get("scope") != "/":
+                    reasons.append("HTTP block must target only the configured web service")
+                rule_name = str(resource.get("rule_name", ""))
+                if not rule_name.startswith("DefensaAzul block ") or len(rule_name) > 120:
+                    reasons.append("HTTP rule name is invalid")
+                if proposal.ttl_seconds > 120:
+                    reasons.append("HTTP block exceeds two-minute limit")
+                if resource.get("simulation") is True and http_policy.get("allow_simulated_evidence") is not True:
+                    reasons.append("simulated evidence is not allowed for this target")
+                if (proposal.rollback.get("type") != "remove_nginx_deny"
+                        or proposal.rollback.get("src_ip") != src_ip
+                        or proposal.rollback.get("rule_name") != rule_name
+                        or proposal.rollback.get("automatic") is not True):
+                    reasons.append("HTTP block requires an exact automatic rollback")
 
         if reasons:
             return PolicyDecision(DecisionStatus.DENIED, reasons, policy_version)

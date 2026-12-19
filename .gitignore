@@ -12,6 +12,7 @@ dist/
 
 # Runtime data and generated reports may contain sensitive telemetry.
 data/**/*.jsonl
+data/**/cis-control-index.json
 reports/*.json
 reports/*.md
 exports/

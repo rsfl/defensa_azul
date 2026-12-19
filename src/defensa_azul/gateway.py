@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .actions import pending_action_events
 from .discovery import DISCOVERY_TYPE, candidate_event, validate_discovery
+from .cis_local import index_path, load_index
 from .event_store import JsonlEventStore
 from .integrations import redact
 from .models import ActionProposal, AuditEvent
@@ -302,7 +303,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 normalized = redact(AuditEvent(**body).to_dict())
                 created, result = self._append_unique(normalized)
                 if body.get("event_type") == DISCOVERY_TYPE:
-                    self._append_unique(candidate_event(normalized))
+                    self._append_unique(candidate_event(
+                        normalized, load_index(index_path(self.event_store.path))))
                 self._reply(HTTPStatus.CREATED if created else HTTPStatus.OK, result)
                 return
             if self.path == "/v1/proposals":

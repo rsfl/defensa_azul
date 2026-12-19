@@ -221,6 +221,7 @@ def correlate_observed_recon(
                 "last_seen": evidence[-1]["time"],
                 "correlation_window_seconds": window_seconds,
                 "classification_basis": "target-side-observations",
+                "simulation": any(item.get("payload", {}).get("simulation") is True for item in evidence),
                 "ttps": [],
             },
             run_id=run_id,
@@ -234,6 +235,45 @@ def correlate_observed_recon(
         event["event_id"] = f"evt-{attack_id}"
         attacks.append(event)
     return attacks
+
+
+def correlate_web_swarms(events: Iterable[dict[str, Any]], run_id: str,
+                         *, window_seconds: int = 300) -> list[dict[str, Any]]:
+    """Group distinct, already-correlated web sources without inferring a network block."""
+    groups: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
+    for event in events:
+        payload = event.get("payload", {})
+        if (event.get("run_id") != run_id or event.get("event_type") != "defense.attack.detected"
+                or payload.get("attack_type") != "web_path_enumeration"
+                or not event.get("target_id") or not event.get("time")
+                or not payload.get("source_ip")):
+            continue
+        bucket = int(_epoch(str(event["time"])) // window_seconds)
+        groups[(str(event["target_id"]), bucket)].append(event)
+    swarms: list[dict[str, Any]] = []
+    for (target_id, bucket), findings in sorted(groups.items()):
+        sources = {str(item["payload"]["source_ip"]) for item in findings}
+        if not 2 <= len(sources) <= 8 or len(findings) != len(sources):
+            continue
+        findings.sort(key=lambda item: str(item["payload"]["source_ip"]))
+        attack_id = "attack-" + hashlib.sha256(
+            f"{run_id}:{target_id}:web-swarm:{bucket}".encode()
+        ).hexdigest()[:24]
+        swarm = AuditEvent(
+            event_type="defense.attack.detected",
+            actor={"type": "agent", "id": "web-swarm-correlator"},
+            payload={"attack_id": attack_id, "attack_type": "coordinated_web_swarm",
+                     "source_count": len(sources), "source_ips": sorted(sources),
+                     "classification_basis": "multiple_correlated_web_findings",
+                     "simulation": any(item.get("payload", {}).get("simulation") is True for item in findings)},
+            run_id=run_id, target_id=target_id, incident_id=attack_id,
+            evidence_ids=[str(item["event_id"]) for item in findings],
+            severity="high", confidence=min(float(item.get("confidence") or 0) for item in findings),
+            time=min(str(item["time"]) for item in findings),
+        ).to_dict()
+        swarm["event_id"] = f"evt-{attack_id}"
+        swarms.append(swarm)
+    return swarms
 
 
 def correlate_php_executable_uploads(
