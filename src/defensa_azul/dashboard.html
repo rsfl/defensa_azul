@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Defensa Azul · Operator View</title>
+  <style>
+    :root { color-scheme: dark; font-family: Segoe UI, Inter, system-ui, sans-serif; background:#07111e; color:#e8f4ff; }
+    * { box-sizing:border-box; }
+    body { margin:0; min-height:100vh; background:radial-gradient(circle at 80% -10%,#123b63 0,transparent 35%),#07111e; }
+    header { padding:28px clamp(20px,4vw,64px); border-bottom:1px solid #244660; display:flex; justify-content:space-between; align-items:end; gap:20px; }
+    h1 { font-size:clamp(25px,3vw,40px); margin:0; letter-spacing:.08em; color:#a8edff; }
+    .eyebrow { color:#65d3ee; text-transform:uppercase; letter-spacing:.2em; font-size:11px; font-weight:700; margin:0 0 8px; }
+    .subtitle,.muted { color:#9db4c8; }
+    main { padding:30px clamp(20px,4vw,64px) 70px; max-width:1600px; margin:auto; }
+    .grid { display:grid; grid-template-columns:repeat(4,minmax(160px,1fr)); gap:14px; }
+    .card,.panel { background:#0d2032; border:1px solid #23475e; border-radius:14px; box-shadow:0 12px 30px #0003; }
+    .card { padding:19px 21px; }
+    .card .label { color:#95b6c7; font-size:12px; text-transform:uppercase; letter-spacing:.12em; }
+    .card .value { font-size:34px; font-weight:700; margin:8px 0 0; color:#e6faff; }
+    .card:nth-child(3) .value { color:#ffbc79; }
+    .card:nth-child(4) .value { color:#70dfce; }
+    .panel { margin-top:18px; overflow:hidden; }
+    .panel-head { padding:19px 22px; display:flex; justify-content:space-between; gap:15px; align-items:center; border-bottom:1px solid #23475e; }
+    h2 { margin:0; font-size:18px; font-weight:650; }
+    .table-wrap { overflow:auto; }
+    table { width:100%; border-collapse:collapse; min-width:650px; }
+    th,td { padding:13px 20px; border-bottom:1px solid #1e3a4d; text-align:left; font-size:13px; }
+    th { color:#7ea9bd; text-transform:uppercase; letter-spacing:.09em; font-size:11px; }
+    tr:last-child td { border-bottom:0; }
+    .columns { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+    .pill { display:inline-block; padding:4px 9px; border-radius:100px; border:1px solid #3b7586; color:#9fe3e8; font-size:11px; text-transform:uppercase; letter-spacing:.06em; }
+    .pill.enforce { color:#ffc388; border-color:#936943; }
+    .pill.undeclared { color:#d7a4a4; border-color:#805555; }
+    footer { color:#8ba6b8; font-size:12px; margin-top:24px; }
+    @media (max-width:850px) { .grid { grid-template-columns:repeat(2,1fr); } .columns { grid-template-columns:1fr; } header { display:block; } }
+    body { background:radial-gradient(circle at 76% -8%,#164466 0,transparent 35%),#07111c; }
+    header { min-height:82px; padding-top:16px; padding-bottom:16px; align-items:center; }
+    h1 { font-size:20px; letter-spacing:.14em; }
+    .subtitle { margin:5px 0 0; font-size:11px; text-transform:uppercase; letter-spacing:.1em; }
+    .hero { display:grid; grid-template-columns:minmax(0,1fr) minmax(320px,390px); gap:18px; margin-bottom:18px; }
+    .hero-copy,.chart-panel { border:1px solid #2b5369; background:linear-gradient(145deg,#102b40,#0b1c2d); border-radius:18px; box-shadow:0 18px 42px #0003; }
+    .hero-copy { padding:clamp(28px,4vw,52px); min-height:270px; position:relative; overflow:hidden; }
+    .hero-copy:after { content:""; position:absolute; width:190px; height:190px; border:1px solid #40d2e64d; border-radius:50%; right:-45px; top:-56px; box-shadow:0 0 0 35px #40d2e613,0 0 0 70px #40d2e60a; }
+    .hero-copy h2 { font-size:clamp(32px,4vw,55px); line-height:1.06; letter-spacing:-.04em; max-width:600px; }
+    .hero-copy h2 span { color:#74dded; }
+    .hero-copy p:last-child { color:#a7c2d0; line-height:1.6; font-size:15px; max-width:560px; }
+    .chart-panel { padding:24px; display:flex; flex-direction:column; }
+    .chart-panel h2 { margin:5px 0 0; }
+    .chart-layout { display:flex; align-items:center; justify-content:space-between; gap:17px; flex:1; }
+    .donut { width:165px; height:165px; flex:0 0 165px; border-radius:50%; display:grid; place-items:center; background:#28516a; box-shadow:0 0 0 6px #102a3c; }
+    .donut-core { width:107px; height:107px; border-radius:50%; background:#0c2031; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+    .donut strong { font-size:36px; line-height:1; }
+    .donut small { color:#92afbf; font-size:10px; letter-spacing:.12em; text-transform:uppercase; margin-top:5px; }
+    .legend { list-style:none; padding:0; margin:0; display:grid; gap:13px; flex:1; }
+    .legend li { display:flex; justify-content:space-between; gap:10px; color:#acc7d3; font-size:12px; }
+    .legend-name { display:flex; align-items:center; gap:7px; }
+    .swatch { width:8px; height:8px; border-radius:50%; flex:none; }
+    .legend strong { color:#e9f7fb; }
+    .card,.panel { background:linear-gradient(145deg,#10283b,#0c1e2f); border-color:#2b4d61; border-radius:17px; }
+    .card { min-height:124px; }
+    .card .value { font-size:38px; margin-top:13px; }
+    .card:nth-child(3) .value { color:#ffbd7e; }
+    .card:nth-child(4) .value { color:#78e1c6; }
+    tbody tr:hover { background:#1d405240; }
+    .pill.simulated { color:#d4b8ff; border-color:#7155a0; }
+    @media (max-width:1050px) { .hero { grid-template-columns:1fr; } .chart-layout { justify-content:flex-start; gap:30px; } }
+    @media (max-width:550px) { .hero-copy { min-height:230px; } .donut { width:145px; height:145px; flex-basis:145px; } .donut-core { width:94px; height:94px; } .chart-layout { gap:14px; } }
+    @media (max-width:420px) { .chart-layout { flex-wrap:wrap; } .legend { width:100%; } }
+    .header-actions { display:flex; align-items:center; gap:22px; }
+    .evidence-link { color:#a7ecf3; border:1px solid #397287; border-radius:99px; padding:8px 13px; text-decoration:none; font-size:12px; font-weight:700; white-space:nowrap; }
+    .evidence-link:hover,.evidence-link:focus-visible { background:#19445a; }
+  </style>
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <header>
+    <div><p class="eyebrow">Read-only operator view</p><h1>DEFENSA AZUL</h1><p class="subtitle">Host and policy overview</p></div>
+    <div class="header-actions"><a class="evidence-link" href="/evidence">Evidence log ↗</a><span id="status" class="muted">Connecting…</span></div>
+  </header>
+  <main>
+    <div class="hero">
+      <section class="hero-copy"><p class="eyebrow">Operational visibility</p><h2>See the signal.<br><span>Know the response.</span></h2><p>Discovered endpoints, policy coverage, possible risks, and recorded defense actions in one view.</p></section>
+      <section class="chart-panel" aria-label="Risk breakdown"><p class="eyebrow">Signal mix</p><h2>Possible risks</h2><div class="chart-layout"><div id="risk-chart" class="donut" role="img" aria-label="No risk signals yet"><div class="donut-core"><strong id="risk-chart-total">0</strong><small>signals</small></div></div><ul id="risk-legend" class="legend"></ul></div></section>
+    </div>
+    <section class="grid" aria-label="Summary">
+      <div class="card"><div class="label">Discovered hosts</div><div class="value" id="hosts-count">—</div></div>
+      <div class="card"><div class="label">Configured policies</div><div class="value" id="policies-count">—</div></div>
+      <div class="card"><div class="label">Risk signals</div><div class="value" id="risks-count">—</div></div>
+      <div class="card"><div class="label">Actions attempted</div><div class="value" id="actions-count">—</div></div>
+    </section>
+    <section class="panel"><div class="panel-head"><h2>Hosts and policies</h2><span id="mode-summary" class="muted"></span></div><div class="table-wrap"><table><thead><tr><th>Target</th><th>Inventory</th><th>OS</th><th>Role</th><th>Policy</th><th>Risk signals</th><th>Actions</th><th>Discovery</th></tr></thead><tbody id="hosts-body"></tbody></table></div></section>
+    <div class="columns">
+      <section class="panel"><div class="panel-head"><h2>Recent risk signals</h2><span class="muted">Evidence, not confirmed incidents</span></div><div class="table-wrap"><table><thead><tr><th>Time</th><th>Target</th><th>Signal</th><th>Severity</th><th>Source</th></tr></thead><tbody id="risks-body"></tbody></table></div></section>
+      <section class="panel"><div class="panel-head"><h2>Recent actions</h2><span id="action-summary" class="muted"></span></div><div class="table-wrap"><table><thead><tr><th>Time</th><th>Target</th><th>Action</th><th>Status</th></tr></thead><tbody id="actions-body"></tbody></table></div></section>
+    </div>
+    <footer>Policy candidates require operator review. Counts come from the local audit store and refresh every 15 seconds. Lab findings are marked simulated.</footer>
+  </main>
+</body>
+</html>

@@ -13,6 +13,16 @@ SPEC.loader.exec_module(AGENT)
 
 
 class LinuxAgentTests(unittest.TestCase):
+    def test_discovery_is_bounded_and_stable_for_same_host(self):
+        first = AGENT.discovery("run-1", "host-a")
+        second = AGENT.discovery("run-1", "host-a")
+        self.assertEqual(first["event_id"], second["event_id"])
+        self.assertEqual("defense.endpoint.discovery", first["event_type"])
+        self.assertEqual({"os_family", "os_name", "os_version", "system_role",
+                          "architecture", "capabilities", "agent_version"},
+                         set(first["payload"]))
+        self.assertNotIn("hostname", str(first))
+
     def test_ssh_auth_is_structured_without_raw_message(self):
         record = {
             "__CURSOR": "s=unique-cursor",

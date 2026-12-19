@@ -202,6 +202,64 @@ function Send-Heartbeat {
     }
 }
 
+function Send-Discovery {
+    $now = Get-UtcIso
+    $capabilities = @()
+    try {
+        Get-WinEvent -ListLog 'Security' -ErrorAction Stop | Out-Null
+        $capabilities += 'windows_security_events'
+    } catch {
+        Write-Warning "Security event log is unavailable for discovery"
+    }
+    $architecture = [string]$env:PROCESSOR_ARCHITECTURE
+    if ([string]::IsNullOrWhiteSpace($architecture)) { $architecture = 'unknown' }
+    $osName = 'windows'
+    $osVersion = 'unknown'
+    $systemRole = 'unknown'
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $caption = [string]$os.Caption
+        if ($caption -match 'Windows Server (20\d{2})') {
+            $osName = 'windows_server'
+            $osVersion = $Matches[1]
+        } elseif ($caption -match 'Windows (10|11)') {
+            $osName = 'windows_desktop'
+            $osVersion = $Matches[1]
+        }
+        $systemRole = switch ([int]$os.ProductType) {
+            1 { 'workstation' }
+            2 { 'domain_controller' }
+            3 { 'server' }
+            default { 'unknown' }
+        }
+    } catch {
+        Write-Warning 'Windows OS details are unavailable for benchmark matching'
+    }
+    $payload = @{
+        os_family = 'windows'
+        os_name = $osName
+        os_version = $osVersion
+        system_role = $systemRole
+        architecture = $architecture.Substring(0, [Math]::Min(64, $architecture.Length))
+        capabilities = @($capabilities)
+        agent_version = '0.1.0'
+    }
+    $material = "$RunId|$TargetId|$osName|$osVersion|$systemRole|$($payload.architecture)|$($capabilities -join ',')"
+    Send-DefensaEvent @{
+        schema_version = '1.0.0'
+        event_id = New-StableId 'evt-discovery' $material
+        event_type = 'defense.endpoint.discovery'
+        time = $now
+        observed_time = $now
+        run_id = $RunId
+        target_id = $TargetId
+        actor = @{ type = 'agent'; id = "defensa-windows-agent@$TargetId" }
+        severity = 'info'
+        evidence_ids = @()
+        payload = $payload
+    }
+}
+
 function Get-NewEvents {
     param([hashtable]$State)
     $all = New-Object System.Collections.Generic.List[object]
@@ -626,6 +684,12 @@ function Invoke-PendingRollbacks {
 Write-Host "Starting Defensa Azul Windows agent for $TargetId -> $GatewayUrl"
 Write-Host "Blocking enabled: $([bool]$EnableBlocking)"
 try {
+    Send-Discovery
+} catch {
+    Write-Warning "Failed to send startup discovery: $($_.Exception.Message)"
+}
+$nextDiscovery = [DateTime]::UtcNow.AddHours(1)
+try {
     Send-Heartbeat (Read-State)
 } catch {
     Write-Warning "Failed to send startup heartbeat: $($_.Exception.Message)"
@@ -653,6 +717,14 @@ do {
         }
     }
     Write-State $state
+    if ([DateTime]::UtcNow -ge $nextDiscovery) {
+        try {
+            Send-Discovery
+        } catch {
+            Write-Warning "Failed to send periodic discovery: $($_.Exception.Message)"
+        }
+        $nextDiscovery = [DateTime]::UtcNow.AddHours(1)
+    }
     if ([DateTime]::UtcNow -ge $nextHeartbeat) {
         try {
             Send-Heartbeat $state

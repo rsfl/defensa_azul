@@ -51,7 +51,7 @@ class GatewaySecurityTests(unittest.TestCase):
                 return error.code, json.load(error)
 
     def test_endpoint_cannot_forge_policy_events_or_submit_proposals(self):
-        for event_type in ("defense.decision", "defense.proposal"):
+        for event_type in ("defense.decision", "defense.proposal", "defense.policy.candidate"):
             body = {"event_type": event_type, "actor": {"id": "forged"},
                     "payload": {"status": "allowed"}, "run_id": "run"}
             for token in ("endpoint-test-token", "operator-test-token"):
@@ -84,6 +84,29 @@ class GatewaySecurityTests(unittest.TestCase):
         self.assertEqual(201, self.request("/v1/events", "endpoint-test-token", body)[0])
         self.assertEqual(200, self.request("/v1/events", "endpoint-test-token", body)[0])
         self.assertEqual(1, len(self.server.event_store.read()))
+
+    def test_target_bound_endpoint_cannot_impersonate_another_host(self):
+        self.server.endpoint_tokens = {"host-a": "a" * 32, "host-b": "b" * 32}
+        self.server.endpoint_token = ""
+        body = {
+            "event_id": "discovery-host-a-1",
+            "event_type": "defense.endpoint.discovery",
+            "actor": {"type": "sensor", "id": "defensa-linux-agent"},
+            "payload": {"os_family": "linux", "architecture": "x86_64",
+                        "capabilities": ["ssh_auth_events"], "agent_version": "0.1.0"},
+            "run_id": "r", "target_id": "host-b",
+        }
+        self.assertEqual(403, self.request("/v1/events", "a" * 32, body)[0])
+        self.assertEqual(403, self.request("/v1/actions?run_id=r&target_id=host-b", "a" * 32)[0])
+        self.assertEqual(401, self.request("/v1/events", "endpoint-test-token", body)[0])
+        body["target_id"] = "host-a"
+        self.assertEqual(201, self.request("/v1/events", "a" * 32, body)[0])
+        events = self.server.event_store.read()
+        self.assertEqual(["defense.endpoint.discovery", "defense.policy.candidate"],
+                         [event["event_type"] for event in events])
+        self.assertEqual("observe", events[1]["payload"]["policy_draft"]["mode"])
+        body["payload"]["mode"] = "enforce"
+        self.assertEqual(400, self.request("/v1/events", "a" * 32, body)[0])
 
     def test_operator_proposal_still_runs_through_policy(self):
         proposal = json.loads(Path("examples/proposal.json").read_text(encoding="utf-8"))

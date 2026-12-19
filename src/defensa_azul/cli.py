@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from .attacks import correlate_observed_recon, correlate_php_executable_uploads, correlate_runtime_attacks
+from .discovery import suggest_policy
 from .event_store import JsonlEventStore
 from .models import ActionProposal, AuditEvent
 from .policy import SafetyGate
@@ -38,6 +39,11 @@ def main() -> None:
     report = commands.add_parser("report", help="Generate JSON and Markdown run reports")
     report.add_argument("run_id")
     report.add_argument("--output-dir", default="reports")
+
+    suggest = commands.add_parser("suggest-policy", help="Draft an observe-only policy from endpoint discovery")
+    suggest.add_argument("--run-id", required=True)
+    suggest.add_argument("--target-id", required=True)
+    suggest.add_argument("--output", help="Write the draft to a file for operator review")
 
     ingest = commands.add_parser("ingest", help="Normalize a sensor JSONL file into the audit store")
     ingest.add_argument("--sensor", choices=sorted(NORMALIZERS), required=True)
@@ -112,6 +118,14 @@ def main() -> None:
         generated = build_report(store.read(), args.run_id)
         paths = write_report(generated, args.output_dir)
         print(json.dumps({"json": str(paths[0]), "markdown": str(paths[1])}, indent=2))
+        return
+    if args.command == "suggest-policy":
+        draft = suggest_policy(store.read_run(args.run_id), args.run_id, args.target_id)
+        rendered = json.dumps(draft, indent=2, sort_keys=True) + "\n"
+        if args.output:
+            Path(args.output).write_text(rendered, encoding="utf-8")
+        else:
+            print(rendered, end="")
         return
     if args.command == "ingest":
         normalizer = NORMALIZERS[args.sensor]

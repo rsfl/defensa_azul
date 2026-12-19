@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from .actions import pending_action_events
+from .discovery import DISCOVERY_TYPE, candidate_event, validate_discovery
 from .event_store import JsonlEventStore
 from .integrations import redact
 from .models import ActionProposal, AuditEvent
@@ -29,7 +30,7 @@ from .zeek_http import normalize_zeek_http
 MAX_BODY_BYTES = 1_048_576
 ENDPOINT_EVENT_TYPES = frozenset({
     "defense.endpoint.heartbeat", "defense.endpoint.windows_event",
-    "defense.endpoint.linux_event",
+    "defense.endpoint.linux_event", DISCOVERY_TYPE,
     "defense.action.result", "defense.rollback",
 })
 _cache_init_lock = threading.Lock()
@@ -95,15 +96,29 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(encoded)
 
-    def _role(self) -> str | None:
+    def _identity(self) -> tuple[str, str | None] | None:
         supplied = self.headers.get("Authorization", "")
         operator = self.bearer_token
-        endpoint = self.server.endpoint_token  # type: ignore[attr-defined]
         if operator and hmac.compare_digest(supplied, f"Bearer {operator}"):
-            return "operator"
+            return "operator", None
+        for target_id, token in getattr(self.server, "endpoint_tokens", {}).items():
+            if hmac.compare_digest(supplied, f"Bearer {token}"):
+                return "endpoint", target_id
+        endpoint = getattr(self.server, "endpoint_token", "")
         if endpoint and hmac.compare_digest(supplied, f"Bearer {endpoint}"):
-            return "endpoint"
+            return "endpoint", None
         return None
+
+    def _role(self) -> str | None:
+        identity = self._identity()
+        return identity[0] if identity else None
+
+    def _target_allowed(self, target_id: str | None) -> bool:
+        identity = self._identity()
+        if identity and identity[0] == "endpoint" and identity[1] is not None and identity[1] != target_id:
+            self._reply(HTTPStatus.FORBIDDEN, {"error": "endpoint target mismatch"})
+            return False
+        return True
 
     def _require_role(self, *roles: str) -> bool:
         role = self._role()
@@ -163,6 +178,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             action_type = query.get("action_type", [None])[0]
             if not run_id or not target_id:
                 self._reply(HTTPStatus.BAD_REQUEST, {"error": "run_id and target_id are required"})
+                return
+            if not self._target_allowed(target_id):
                 return
             # Actions expire quickly; loading the entire audit history on each
             # endpoint poll can make a valid block arrive after its deadline.
@@ -269,6 +286,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     self._reply(HTTPStatus.BAD_REQUEST, {"error": "valid sensor and run_id are required"})
                     return
                 event = redact(NORMALIZERS[sensor](body, run_id))
+                if not self._target_allowed(event.get("target_id")):
+                    return
                 created, result = self._append_unique(event)
                 self._reply(HTTPStatus.CREATED if created else HTTPStatus.OK, result)
                 return
@@ -276,7 +295,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 if body.get("event_type") not in ENDPOINT_EVENT_TYPES:
                     self._reply(HTTPStatus.FORBIDDEN, {"error": "event type is reserved"})
                     return
-                created, result = self._append_unique(redact(AuditEvent(**body).to_dict()))
+                if not self._target_allowed(body.get("target_id")):
+                    return
+                if body.get("event_type") == DISCOVERY_TYPE:
+                    validate_discovery(body)
+                normalized = redact(AuditEvent(**body).to_dict())
+                created, result = self._append_unique(normalized)
+                if body.get("event_type") == DISCOVERY_TYPE:
+                    self._append_unique(candidate_event(normalized))
                 self._reply(HTTPStatus.CREATED if created else HTTPStatus.OK, result)
                 return
             if self.path == "/v1/proposals":
@@ -325,8 +351,23 @@ def main() -> None:
     if not token:
         raise SystemExit("DEFENSA_GATEWAY_TOKEN is required")
     endpoint_token = os.environ.get("DEFENSA_ENDPOINT_TOKEN", "")
-    if not endpoint_token or hmac.compare_digest(token, endpoint_token):
-        raise SystemExit("DEFENSA_ENDPOINT_TOKEN must be set and differ from DEFENSA_GATEWAY_TOKEN")
+    tokens_file = os.environ.get("DEFENSA_ENDPOINT_TOKENS_FILE", "")
+    endpoint_tokens = {}
+    if tokens_file:
+        endpoint_tokens = json.loads(Path(tokens_file).read_text(encoding="utf-8"))
+        if not isinstance(endpoint_tokens, dict) or not endpoint_tokens or any(
+            not isinstance(target, str) or not target or
+            not isinstance(secret, str) or len(secret) < 32
+            for target, secret in endpoint_tokens.items()
+        ):
+            raise SystemExit("endpoint token file must map target IDs to tokens of at least 32 characters")
+        if len(set(endpoint_tokens.values())) != len(endpoint_tokens):
+            raise SystemExit("endpoint tokens must be unique")
+        endpoint_token = ""  # Target-bound mode disables the shared credential.
+    if not endpoint_token and not endpoint_tokens:
+        raise SystemExit("set DEFENSA_ENDPOINT_TOKEN or DEFENSA_ENDPOINT_TOKENS_FILE")
+    if any(hmac.compare_digest(token, secret) for secret in [endpoint_token, *endpoint_tokens.values()] if secret):
+        raise SystemExit("endpoint and operator tokens must differ")
     event_store = JsonlEventStore(os.environ.get("DEFENSA_EVENT_STORE", "data/events.jsonl"))
     # Readiness must include the deduplication index. A lazy cold scan can
     # otherwise hold the first live sensor request for many seconds.
@@ -338,6 +379,7 @@ def main() -> None:
     server.policy_path = Path(os.environ.get("DEFENSA_POLICY", "policies/global.json"))
     server.bearer_token = token
     server.endpoint_token = endpoint_token
+    server.endpoint_tokens = endpoint_tokens
     server.serve_forever()
 
 

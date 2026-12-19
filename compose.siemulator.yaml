@@ -1,0 +1,11 @@
+# Optional overlay for the separate rsfl/splunk-mcp-llm-siemulator stack.
+# Install the Defensa Azul Splunk app there first to create the defense index.
+services:
+  splunk-exporter:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      SPLUNK_HEC_URL: ${SIEMULATOR_HEC_URL:-http://host.docker.internal:8088}
+      SPLUNK_HEC_TOKEN: ${SPLUNK_HEC_TOKEN:?set the SIEMulator HEC token}
+      SPLUNK_HEC_INDEX: defense
+      SPLUNK_HEC_HOST: defensa-azul

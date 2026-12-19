@@ -149,9 +149,15 @@ These are actual Search screenshots from the separate replay instance. Each quer
 
 ## Gateway
 
-Set two distinct long random tokens through a secret manager and bind to loopback by default. The operator token can read reports and submit proposals. Endpoint tokens can ingest sensor and endpoint events and read the action queue; they cannot submit proposals or create policy decisions. Endpoint tokens are shared across endpoints and do not establish per-target identity.
+Set distinct long random tokens through a secret manager and bind to loopback by default. The operator token can read reports and submit proposals. Endpoint tokens can ingest events and read the action queue; they cannot submit proposals or create policy decisions. For per-target identity, configure `DEFENSA_ENDPOINT_TOKENS_FILE` with a private JSON file mapping target IDs to unique tokens of at least 32 characters. This disables the legacy shared endpoint token, and each endpoint can only report events and poll actions for its own target ID. Store the file outside the repository and mount it read-only when using Compose.
 
 Existing installations must generate a new endpoint token, configure it on the gateway as `DEFENSA_ENDPOINT_TOKEN`, and update the forwarder and Windows agents to use that token. Keep the operator token off endpoint hosts. These credentials travel as bearer tokens: use HTTPS or a trusted encrypted tunnel between hosts.
+
+The shared token remains available for existing installations. New installations should use the target-bound file. Example file content (replace every placeholder with a unique random secret):
+
+```json
+{"linux-host01":"replace-with-at-least-32-random-characters","win-client01":"replace-with-another-32-random-characters"}
+```
 
 ```bash
 export DEFENSA_GATEWAY_TOKEN='replace-through-a-secret-manager'
@@ -165,12 +171,104 @@ Endpoints:
 - `GET /v1/events?run_id=...` — authenticated audit events.
 - `GET /v1/actions?run_id=...&target_id=...&action_type=...` — authenticated pending action queue for endpoint agents.
 - `GET /v1/report?run_id=...` — authenticated generated report.
-- `POST /v1/events` — restricted to endpoint heartbeat, Windows event, action-result and rollback events. Proposals and policy decisions cannot be submitted through this endpoint.
+- `POST /v1/events` — restricted to endpoint heartbeat, discovery, Linux/Windows event, action-result and rollback events. Proposals and policy decisions cannot be submitted through this endpoint.
 - `POST /v1/proposals` — authenticated proposal creation and policy evaluation; never executes an action.
 
 OpenCode uses `.opencode/tools/defensa.ts` and the skills under `.opencode/skills/`. Set `DEFENSA_GATEWAY_URL` and `DEFENSA_GATEWAY_TOKEN` in the local OpenCode environment. Do not make the gateway public; use WireGuard/Tailscale or an SSH tunnel to the cloud provider and keep it bound to a private interface.
 
 The skill set covers target onboarding, detection triage, evidence and exploit analysis, response planning, safety review, incident reporting, and reviewed knowledge curation. Skill identifiers retain their original `ctf-` prefix for compatibility; their workflows are written for general authorized defensive operations. Third-party provenance is recorded in `THIRD_PARTY_NOTICES.md`.
+
+## Endpoint discovery and policy drafts
+
+The Linux and Windows agents report a small, bounded set of OS and collection capabilities as `defense.endpoint.discovery` events. They do not scan the network or send hostnames, addresses, accounts, or secrets as part of discovery. The gateway automatically records an evidence-linked `defense.policy.candidate` with an observe-only draft and no allowed actions. The `endpoint-discovery` skill guides an operator through reviewing it. Recreate a draft from stored evidence with:
+
+```bash
+PYTHONPATH=src python3 -m defensa_azul.cli --event-store data/events.jsonl suggest-policy --run-id <run-id> --target-id <target-id> --output policy-draft.json
+```
+
+The draft cites its source event, starts in `observe` mode, and contains no allowed actions. Review endpoint ownership and the proposed controls before adding the target to a policy. Discovery reports are self-reported facts, not authorization for enforcement.
+
+When a reported OS exactly matches the small [CIS benchmark metadata catalog](src/defensa_azul/benchmarks.py), the draft includes a benchmark title, version, source URL, and `not_assessed` status. This is a fast reference lookup, not a CIS assessment or a claim of compliance. The catalog contains no benchmark controls or remediation text. A licensed assessment and operator review are still required before using CIS findings to change policy.
+
+## Operator dashboard
+
+The read-only dashboard shows discovered host count, configured target policies and modes, a risk breakdown chart, action attempts, successful actions, completed rollbacks, and recent host-level summaries. Risk signals are audit events, not confirmed vulnerabilities; lab simulations are labeled. The summary API omits raw evidence and action resources. The **Evidence log** link opens an authenticated event index and offers the complete original JSONL audit file, which may contain sensitive records. Start the dashboard on loopback with a distinct 32-character-or-longer password:
+
+![Defensa Azul dashboard with host, policy, and risk counts](docs/assets/dashboard-overview.png)
+
+*Disposable local lab preview: three discovered hosts, twelve configured policies, four simulated scan signals, and no defense actions. These numbers are examples, not live deployment results.*
+
+![Defensa Azul evidence log with verified audit chain](docs/assets/dashboard-evidence-log.png)
+
+*The authenticated evidence page lists recent event headers, reports audit-chain integrity, and links to the complete original JSONL file. The example contains lab data.*
+
+```bash
+export DEFENSA_DASHBOARD_TOKEN='<random-secret-from-your-secret-manager>'
+PYTHONPATH=src python3 -m defensa_azul.dashboard --event-store data/events.jsonl --policy policies/global.json
+```
+
+Open `http://127.0.0.1:18081/` and sign in as `operator` with that password. Use an encrypted tunnel if viewing it from another host; Basic authentication requires a trusted transport. The current implementation reads the local JSONL file for each refresh, so large deployments need an indexed store before using it as a continuous production dashboard.
+
+## Run modes: standalone or SIEMulator
+
+Defensa Azul always writes its local hash-chained JSONL audit log. SIEMulator receives optional redacted copies through Splunk HEC. The separate Splunk app adds a dedicated index and Splunk dashboard; it does not replace HEC configuration, run Defensa policies, or take response actions.
+
+| Mode | What runs | Splunk destination |
+| --- | --- | --- |
+| Standalone | Gateway, rule-based worker, and Defensa operator dashboard | None |
+| SIEMulator via configuration | Standalone stack plus the optional HEC exporter | Existing SIEMulator `main` index; no Defensa Splunk app required |
+| SIEMulator with the separate Splunk app | Same HEC exporter, plus the separately installed Splunk app | Dedicated `defense` index and Splunk Overview dashboard |
+
+### 1. Standalone
+
+From the Defensa Azul repository, create a local `.env`, set long and distinct gateway and dashboard tokens, then start the core services. Leave `DEFENSA_ANALYSIS_MODE=rules` to run local detection and incident correlation without an OpenAI key. Set it to `openai` and provide `OPENAI_API_KEY` only when model analysis and response proposals are desired. The `response` and `notifications` Compose profiles remain optional.
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
+# Set DEFENSA_GATEWAY_TOKEN and DEFENSA_DASHBOARD_TOKEN to different random values of at least 32 characters.
+```
+
+After saving `.env`:
+
+```powershell
+docker compose up -d --build
+docker compose ps
+```
+
+Open `http://127.0.0.1:18081/` and sign in as `operator` with the dashboard token. The dashboard's Evidence log link exposes the original JSONL only to authenticated operators. If Splunk is unavailable, the gateway, worker, dashboard, and local evidence store still operate.
+
+### 2. SIEMulator via configuration (no Splunk app)
+
+Start the separate [SIEMulator](https://github.com/rsfl/splunk-mcp-llm-siemulator) stack. In Defensa Azul's local `.env`, set `SPLUNK_HEC_URL=http://host.docker.internal:8088`, `SPLUNK_HEC_TOKEN` to SIEMulator's HEC token, and `SPLUNK_HEC_INDEX=main` (or another existing index that the token can write to). Then start the exporter profile:
+
+```powershell
+docker compose --profile splunk up -d --build
+docker compose ps
+docker compose logs --tail=50 splunk-exporter
+```
+
+In SIEMulator's Splunk Search, verify `index=main sourcetype=defensa:json | stats count by event_type`. This mode needs no Defensa Splunk app. The exporter retries failed deliveries and resumes from its checkpoint after SIEMulator returns; it does not block local detection.
+
+### 3. SIEMulator with the separate Splunk app
+
+Install **Defensa Azul for Splunk** from its separate [repository](https://github.com/rsfl/defensa_azul_splk). In the local review workspace it is the sibling `defensa-azul-splunk-app` checkout. These commands run from the Splunk app repository root:
+
+```powershell
+docker exec security-range-splunk mkdir -p /opt/splunk/etc/apps/defensa_azul
+docker cp .\defensa_azul\. security-range-splunk:/opt/splunk/etc/apps/defensa_azul
+docker restart security-range-splunk
+docker exec security-range-splunk /opt/splunk/bin/splunk btool indexes list defense
+```
+
+Back in the Defensa Azul repository, set `SPLUNK_HEC_TOKEN` in the local `.env` to the same SIEMulator token. The overlay selects the app's `defense` index, so that token must be allowed to write to it. Then run:
+
+```powershell
+docker compose -f compose.yaml -f compose.siemulator.yaml --profile siemulator up -d --build
+docker compose -f compose.yaml -f compose.siemulator.yaml --profile siemulator ps
+```
+
+In Splunk Search, verify `index=defense sourcetype=defensa:json | stats count by event_type`, then open the **Defensa Azul → Overview** dashboard. The overlay targets `http://host.docker.internal:8088` by default; change `SIEMULATOR_HEC_URL` if your SIEMulator address differs. The current source type is `defensa:json`; the separate app also recognizes historical `ctf:defense:json` events. Keep credentials in local runtime configuration, not either repository.
 
 The local launcher creates that tunnel and selects the restricted agent:
 

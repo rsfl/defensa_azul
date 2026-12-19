@@ -43,7 +43,7 @@ def to_splunk_hec(event: dict[str, Any], *, host: str, index: str | None = None)
     envelope: dict[str, Any] = {
         "host": host,
         "source": "defensa-azul",
-        "sourcetype": "ctf:defense:json",
+        "sourcetype": "defensa:json",
         "event": redact(event),
         "fields": {
             "run_id": event.get("run_id", "unknown"),

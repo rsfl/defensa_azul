@@ -411,8 +411,11 @@ def _recommendation_events(
 
 def main() -> None:
     api_key = os.environ.get("OPENAI_API_KEY", "")
-    if not api_key:
-        raise SystemExit("OPENAI_API_KEY is required")
+    analysis_mode = os.environ.get("DEFENSA_ANALYSIS_MODE") or ("openai" if api_key else "rules")
+    if analysis_mode not in {"rules", "openai"}:
+        raise SystemExit("DEFENSA_ANALYSIS_MODE must be rules or openai")
+    if analysis_mode == "openai" and not api_key:
+        raise SystemExit("OPENAI_API_KEY is required for openai analysis mode")
     model = os.environ.get("DEFENSA_ANALYSIS_MODEL", "gpt-5.6-luna")
     run_id = os.environ.get("DEFENSA_RUN_ID", "live")
     interval = float(os.environ.get("DEFENSA_WORKER_POLL_SECONDS", "10"))
@@ -471,7 +474,7 @@ def main() -> None:
             if incident["event_id"] not in existing_ids:
                 store.append(incident)
                 existing_ids.add(incident["event_id"])
-            if attack.get("payload", {}).get("attack_type") == "privileged_network_logon":
+            if analysis_mode == "openai" and attack.get("payload", {}).get("attack_type") == "privileged_network_logon":
                 proposal_event, decision_event = _recommendation_events(attack, [], policy_path)
                 if proposal_event["event_id"] not in existing_ids:
                     store.append(proposal_event)
@@ -489,6 +492,10 @@ def main() -> None:
             if event.get("run_id") != run_id:
                 continue
             if event.get("event_type") == "defense.attack.detected":
+                if analysis_mode == "rules":
+                    # Standalone correlation records findings and incidents only.
+                    # Model analysis and response proposals require explicit opt-in.
+                    continue
                 if event.get("payload", {}).get("attack_type") in {
                     "privileged_network_logon_burst", "windows_failed_logon_burst",
                     "php_upload_denied_with_policy_context",

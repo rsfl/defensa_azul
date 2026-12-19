@@ -1,18 +1,49 @@
 import unittest
 import json
 import tempfile
+import os
 from pathlib import Path
+from unittest.mock import patch
 
+from defensa_azul.event_store import JsonlEventStore
 from defensa_azul.worker import (
     _api_usage,
     _incident_event,
     _normalize_analysis,
     _recommendation_events,
     _token_health_events,
+    main,
 )
 
 
 class WorkerTests(unittest.TestCase):
+    def test_rules_mode_opens_incident_without_model_or_proposal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = JsonlEventStore(root / "events.jsonl")
+            store.append({
+                "event_id": "attack-1", "event_type": "defense.attack.detected",
+                "run_id": "rules-test", "target_id": "host-1", "incident_id": "incident-1",
+                "payload": {"attack_type": "port_enumeration", "outcome": "observed"},
+            })
+            env = {
+                "DEFENSA_ANALYSIS_MODE": "rules", "DEFENSA_RUN_ID": "rules-test",
+                "DEFENSA_EVENT_STORE": str(store.path),
+                "DEFENSA_WORKER_CHECKPOINT": str(root / "checkpoint"),
+                "DEFENSA_POLICY": "policies/global.json", "DEFENSA_WORKER_POLL_SECONDS": "0",
+            }
+            with patch.dict(os.environ, env, clear=True), \
+                 patch("defensa_azul.worker.time.sleep", side_effect=StopIteration), \
+                 patch("defensa_azul.worker.analyze_attack") as analyze, \
+                 patch("defensa_azul.worker._recommendation_events") as recommend:
+                with self.assertRaises(StopIteration):
+                    main()
+                analyze.assert_not_called()
+                recommend.assert_not_called()
+            self.assertEqual(["defense.attack.detected", "defense.incident.opened"],
+                             [event["event_type"] for event in store.read()])
+            self.assertGreater(int((root / "checkpoint").read_text()), 0)
+
     def test_only_isolated_dc_is_in_enforce_mode(self):
         config = json.loads(Path("policies/global.json").read_text(encoding="utf-8"))
         self.assertTrue(config["targets"])

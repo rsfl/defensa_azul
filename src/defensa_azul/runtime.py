@@ -67,6 +67,7 @@ class AgentRegistry:
     def dispatch(self, event: dict[str, Any]) -> list[WorkItem]:
         event_type = event.get("event_type")
         routing = {
+            "defense.endpoint.discovery": ["endpoint-discovery"],
             "defense.incident.opened": ["behavior-analyst", "exploit-analyst", "integrity-analyst"],
             "defense.analysis.completed": ["response-planner"],
             "defense.proposal": ["safety-arbiter"],
