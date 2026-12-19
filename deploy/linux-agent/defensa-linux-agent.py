@@ -114,8 +114,15 @@ def heartbeat(run_id: str, target_id: str) -> dict:
 def discovery(run_id: str, target_id: str) -> dict:
     """Report bounded local facts without names, addresses, accounts, or secrets."""
     now = utc_now()
+    try:
+        release = platform.freedesktop_os_release()
+    except OSError:
+        release = {}
     payload = {
         "os_family": "linux",
+        "os_name": str(release.get("ID", "unknown"))[:64],
+        "os_version": str(release.get("VERSION_ID", "unknown"))[:64],
+        "system_role": "unknown",
         "architecture": platform.machine()[:64] or "unknown",
         "capabilities": ["ssh_auth_events"],
         "agent_version": "0.1.0",

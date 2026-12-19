@@ -37,7 +37,8 @@ services:
     build: .
     command: ["python", "-m", "defensa_azul.worker"]
     environment:
-      OPENAI_API_KEY: ${OPENAI_API_KEY:?set OPENAI_API_KEY}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      DEFENSA_ANALYSIS_MODE: ${DEFENSA_ANALYSIS_MODE:-rules}
       DEFENSA_ANALYSIS_MODEL: ${DEFENSA_ANALYSIS_MODEL:-gpt-5.6-luna}
       DEFENSA_RUN_ID: ${DEFENSA_RUN_ID:-live}
       DEFENSA_EVENT_STORE: /data/events.jsonl
@@ -63,12 +64,35 @@ services:
       data-init:
         condition: service_completed_successfully
 
+  dashboard:
+    build: .
+    command: ["python", "-m", "defensa_azul.dashboard", "--host", "0.0.0.0", "--event-store", "/data/events.jsonl", "--policy", "/app/policies/global.json"]
+    environment:
+      DEFENSA_DASHBOARD_TOKEN: ${DEFENSA_DASHBOARD_TOKEN:?set DEFENSA_DASHBOARD_TOKEN}
+    volumes:
+      - defensa-data:/data:ro
+      - ./policies:/app/policies:ro
+    ports:
+      - "127.0.0.1:${DEFENSA_DASHBOARD_PUBLISHED_PORT:-18081}:18081"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
+
   discord-notifier:
+    profiles: ["notifications"]
     build: .
     command: ["python", "-m", "defensa_azul.notifier"]
     environment:
-      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:?set DISCORD_BOT_TOKEN}
-      DISCORD_CHANNEL_ID: ${DISCORD_CHANNEL_ID:?set DISCORD_CHANNEL_ID}
+      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:-}
+      DISCORD_CHANNEL_ID: ${DISCORD_CHANNEL_ID:-}
       DEFENSA_EVENT_STORE: /data/events.jsonl
     volumes:
       - defensa-data:/data
@@ -85,10 +109,11 @@ services:
         condition: service_completed_successfully
 
   actuator:
+    profiles: ["response"]
     build: .
     command: ["python", "-m", "defensa_azul.actuator"]
     environment:
-      DEFENSA_ACTUATOR_TOKEN: ${DEFENSA_ACTUATOR_TOKEN:?set DEFENSA_ACTUATOR_TOKEN}
+      DEFENSA_ACTUATOR_TOKEN: ${DEFENSA_ACTUATOR_TOKEN:-}
       DEFENSA_TARGET_ACTUATOR_URL: ${DEFENSA_TARGET_ACTUATOR_URL:-http://127.0.0.1:9091}
       DEFENSA_EVENT_STORE: /data/events.jsonl
     volumes:
@@ -106,7 +131,7 @@ services:
         condition: service_completed_successfully
 
   splunk-exporter:
-    profiles: ["splunk"]
+    profiles: ["splunk", "siemulator"]
     build: .
     command: ["python", "-m", "defensa_azul.splunk_exporter"]
     environment:

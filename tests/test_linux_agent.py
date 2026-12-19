@@ -18,7 +18,8 @@ class LinuxAgentTests(unittest.TestCase):
         second = AGENT.discovery("run-1", "host-a")
         self.assertEqual(first["event_id"], second["event_id"])
         self.assertEqual("defense.endpoint.discovery", first["event_type"])
-        self.assertEqual({"os_family", "architecture", "capabilities", "agent_version"},
+        self.assertEqual({"os_family", "os_name", "os_version", "system_role",
+                          "architecture", "capabilities", "agent_version"},
                          set(first["payload"]))
         self.assertNotIn("hostname", str(first))
 

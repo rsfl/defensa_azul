@@ -13,6 +13,9 @@ class DiscoveryTests(unittest.TestCase):
             "integrity": {"sequence": sequence},
             "payload": {
                 "os_family": "linux",
+                "os_name": "ubuntu",
+                "os_version": "22.04",
+                "system_role": "unknown",
                 "architecture": "x86_64",
                 "capabilities": ["ssh_auth_events"],
                 "agent_version": "0.1.0",
@@ -48,6 +51,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual("defense.policy.candidate", first["event_type"])
         self.assertEqual([report["event_id"]], first["evidence_ids"])
         self.assertEqual("endpoint_self_reported", first["payload"]["source_trust"])
+        self.assertEqual("3.0.0", first["payload"]["benchmark_reference"]["version"])
         self.assertEqual("observe", first["payload"]["policy_draft"]["mode"])
         self.assertEqual([], first["payload"]["policy_draft"]["allowed_actions"])
 

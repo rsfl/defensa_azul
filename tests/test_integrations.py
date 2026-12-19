@@ -21,6 +21,7 @@ class IntegrationTests(unittest.TestCase):
             "payload": {"api_token": "sensitive"},
         }
         hec = to_splunk_hec(event, host="node")
+        self.assertEqual("defensa:json", hec["sourcetype"])
         self.assertEqual("[REDACTED]", hec["event"]["payload"]["api_token"])
         discord = to_discord_summary(event)
         self.assertEqual({"parse": []}, discord["allowed_mentions"])

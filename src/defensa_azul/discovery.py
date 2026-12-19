@@ -5,6 +5,7 @@ from __future__ import annotations
 from hashlib import sha256
 from typing import Any, Iterable
 
+from .benchmarks import match_benchmark
 from .models import AuditEvent
 
 
@@ -25,7 +26,9 @@ def validate_discovery(event: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(target_id, str) or not 1 <= len(target_id) <= 128:
         raise ValueError("target_id is required")
     payload = event.get("payload")
-    if not isinstance(payload, dict) or set(payload) - {"os_family", "architecture", "capabilities", "agent_version"}:
+    if not isinstance(payload, dict) or set(payload) - {
+        "os_family", "architecture", "capabilities", "agent_version", "os_name", "os_version", "system_role"
+    }:
         raise ValueError("discovery contains unsupported fields")
     if payload.get("os_family") not in SUPPORTED_SYSTEMS:
         raise ValueError("unsupported os_family")
@@ -42,6 +45,10 @@ def validate_discovery(event: dict[str, Any]) -> dict[str, Any]:
     version = payload.get("agent_version")
     if not isinstance(version, str) or not 1 <= len(version) <= 64:
         raise ValueError("agent_version is required")
+    for key in ("os_name", "os_version", "system_role"):
+        value = payload.get(key)
+        if value is not None and (not isinstance(value, str) or not 1 <= len(value) <= 64):
+            raise ValueError(f"{key} must be a short string")
     return payload
 
 
@@ -56,6 +63,11 @@ def draft_from_discovery(event: dict[str, Any]) -> dict[str, Any]:
         capability_recommendations[name] for name in facts["capabilities"]
         if name in capability_recommendations
     ]
+    benchmark = match_benchmark(facts)
+    if benchmark:
+        recommendations.append(
+            "Run an authorized CIS assessment for the matched host profile before proposing control changes."
+        )
     return {
         "status": "review_required",
         "target_id": event["target_id"],
@@ -66,7 +78,11 @@ def draft_from_discovery(event: dict[str, Any]) -> dict[str, Any]:
             "architecture": facts["architecture"],
             "capabilities": facts["capabilities"],
             "agent_version": facts["agent_version"],
+            "os_name": facts.get("os_name"),
+            "os_version": facts.get("os_version"),
+            "system_role": facts.get("system_role"),
         },
+        "benchmark_reference": benchmark,
         "policy_draft": {
             "mode": "observe",
             "allowed_actions": [],

@@ -223,14 +223,14 @@ When a Splunk Cloud or Splunk Enterprise instance is available:
 3. Select **Settings > Add Data > Upload**.
 4. Select the `live-20260917-<timestamp>.jsonl` file, not the aggregated report file.
 5. Configure one JSON object as one event and preview the event boundaries before continuing.
-6. Use or save the source type `ctf:defense:json`.
+6. Use or save the source type `defensa:json` (`ctf:defense:json` for older exports).
 7. Select the desired index and complete the upload.
 8. Confirm that fields such as `event_type`, `run_id`, `target_id`, `incident_id`, `payload.attack_type`, and `payload.ttps` are searchable.
 
 Recommended source-type behavior:
 
 ```ini
-[ctf:defense:json]
+[defensa:json]
 SHOULD_LINEMERGE = false
 LINE_BREAKER = ([\r\n]+)
 KV_MODE = json
@@ -241,12 +241,12 @@ Use either search-time JSON extraction with `KV_MODE = json` or indexed JSON ext
 Example searches:
 
 ```spl
-sourcetype="ctf:defense:json" event_type="defense.attack.detected"
+sourcetype="defensa:json" event_type="defense.attack.detected"
 | stats count by target_id payload.attack_type payload.outcome
 ```
 
 ```spl
-sourcetype="ctf:defense:json" event_type="defense.attack.detected"
+sourcetype="defensa:json" event_type="defense.attack.detected"
 | spath path=payload.ttps{} output=ttp
 | mvexpand ttp
 | spath input=ttp path=id output=ttp_id

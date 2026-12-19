@@ -16,3 +16,6 @@ defensa-gateway = "defensa_azul.gateway:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+defensa_azul = ["dashboard.html", "dashboard.js"]
+

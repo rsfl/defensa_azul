@@ -213,13 +213,38 @@ function Send-Discovery {
     }
     $architecture = [string]$env:PROCESSOR_ARCHITECTURE
     if ([string]::IsNullOrWhiteSpace($architecture)) { $architecture = 'unknown' }
+    $osName = 'windows'
+    $osVersion = 'unknown'
+    $systemRole = 'unknown'
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $caption = [string]$os.Caption
+        if ($caption -match 'Windows Server (20\d{2})') {
+            $osName = 'windows_server'
+            $osVersion = $Matches[1]
+        } elseif ($caption -match 'Windows (10|11)') {
+            $osName = 'windows_desktop'
+            $osVersion = $Matches[1]
+        }
+        $systemRole = switch ([int]$os.ProductType) {
+            1 { 'workstation' }
+            2 { 'domain_controller' }
+            3 { 'server' }
+            default { 'unknown' }
+        }
+    } catch {
+        Write-Warning 'Windows OS details are unavailable for benchmark matching'
+    }
     $payload = @{
         os_family = 'windows'
+        os_name = $osName
+        os_version = $osVersion
+        system_role = $systemRole
         architecture = $architecture.Substring(0, [Math]::Min(64, $architecture.Length))
         capabilities = @($capabilities)
         agent_version = '0.1.0'
     }
-    $material = "$RunId|$TargetId|$($payload.os_family)|$($payload.architecture)|$($capabilities -join ',')"
+    $material = "$RunId|$TargetId|$osName|$osVersion|$systemRole|$($payload.architecture)|$($capabilities -join ',')"
     Send-DefensaEvent @{
         schema_version = '1.0.0'
         event_id = New-StableId 'evt-discovery' $material
