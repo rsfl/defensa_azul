@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .attacks import correlate_observed_recon, correlate_php_executable_uploads, correlate_runtime_attacks
 from .discovery import suggest_policy
+from .cis_local import index_path, load_index
 from .event_store import JsonlEventStore
 from .models import ActionProposal, AuditEvent
 from .policy import SafetyGate
@@ -120,7 +121,8 @@ def main() -> None:
         print(json.dumps({"json": str(paths[0]), "markdown": str(paths[1])}, indent=2))
         return
     if args.command == "suggest-policy":
-        draft = suggest_policy(store.read_run(args.run_id), args.run_id, args.target_id)
+        draft = suggest_policy(store.read_run(args.run_id), args.run_id, args.target_id,
+                               load_index(index_path(store.path)))
         rendered = json.dumps(draft, indent=2, sort_keys=True) + "\n"
         if args.output:
             Path(args.output).write_text(rendered, encoding="utf-8")

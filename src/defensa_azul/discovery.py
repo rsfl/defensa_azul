@@ -6,6 +6,7 @@ from hashlib import sha256
 from typing import Any, Iterable
 
 from .benchmarks import match_benchmark
+from .cis_local import checks_for
 from .models import AuditEvent
 
 
@@ -27,7 +28,7 @@ def validate_discovery(event: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("target_id is required")
     payload = event.get("payload")
     if not isinstance(payload, dict) or set(payload) - {
-        "os_family", "architecture", "capabilities", "agent_version", "os_name", "os_version", "system_role"
+        "os_family", "architecture", "capabilities", "agent_version", "os_name", "os_version", "os_edition", "system_role"
     }:
         raise ValueError("discovery contains unsupported fields")
     if payload.get("os_family") not in SUPPORTED_SYSTEMS:
@@ -45,14 +46,15 @@ def validate_discovery(event: dict[str, Any]) -> dict[str, Any]:
     version = payload.get("agent_version")
     if not isinstance(version, str) or not 1 <= len(version) <= 64:
         raise ValueError("agent_version is required")
-    for key in ("os_name", "os_version", "system_role"):
+    for key in ("os_name", "os_version", "os_edition", "system_role"):
         value = payload.get(key)
         if value is not None and (not isinstance(value, str) or not 1 <= len(value) <= 64):
             raise ValueError(f"{key} must be a short string")
     return payload
 
 
-def draft_from_discovery(event: dict[str, Any]) -> dict[str, Any]:
+def draft_from_discovery(event: dict[str, Any],
+                         cis_index: dict[str, Any] | None = None) -> dict[str, Any]:
     """Build a conservative draft from one validated endpoint report."""
     facts = validate_discovery(event)
     capability_recommendations = {
@@ -64,6 +66,7 @@ def draft_from_discovery(event: dict[str, Any]) -> dict[str, Any]:
         if name in capability_recommendations
     ]
     benchmark = match_benchmark(facts)
+    benchmark_checks = checks_for(cis_index or {}, benchmark)
     if benchmark:
         recommendations.append(
             "Run an authorized CIS assessment for the matched host profile before proposing control changes."
@@ -80,9 +83,11 @@ def draft_from_discovery(event: dict[str, Any]) -> dict[str, Any]:
             "agent_version": facts["agent_version"],
             "os_name": facts.get("os_name"),
             "os_version": facts.get("os_version"),
+            "os_edition": facts.get("os_edition"),
             "system_role": facts.get("system_role"),
         },
         "benchmark_reference": benchmark,
+        "benchmark_checks_to_review": benchmark_checks,
         "policy_draft": {
             "mode": "observe",
             "allowed_actions": [],
@@ -96,9 +101,10 @@ def draft_from_discovery(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def candidate_event(discovery: dict[str, Any]) -> dict[str, Any]:
+def candidate_event(discovery: dict[str, Any],
+                    cis_index: dict[str, Any] | None = None) -> dict[str, Any]:
     """Create an idempotent audit event; endpoint claims never become authority."""
-    draft = draft_from_discovery(discovery)
+    draft = draft_from_discovery(discovery, cis_index)
     identity = f"{discovery['run_id']}\0{discovery['target_id']}\0{discovery['event_id']}"
     event = AuditEvent(
         event_type=CANDIDATE_TYPE,
@@ -112,7 +118,8 @@ def candidate_event(discovery: dict[str, Any]) -> dict[str, Any]:
     return event
 
 
-def suggest_policy(events: Iterable[dict[str, Any]], run_id: str, target_id: str) -> dict[str, Any]:
+def suggest_policy(events: Iterable[dict[str, Any]], run_id: str, target_id: str,
+                   cis_index: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return the latest reviewed-source draft without activating it."""
     reports = [
         event for event in events
@@ -122,4 +129,4 @@ def suggest_policy(events: Iterable[dict[str, Any]], run_id: str, target_id: str
     if not reports:
         raise ValueError("no endpoint discovery report for target")
     latest = max(reports, key=lambda event: int(event.get("integrity", {}).get("sequence", 0)))
-    return draft_from_discovery(latest)
+    return draft_from_discovery(latest, cis_index)

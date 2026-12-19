@@ -16,6 +16,57 @@ from defensa_azul.event_store import JsonlEventStore
 
 
 class DashboardTests(unittest.TestCase):
+    def test_autonomy_tracker_counts_verified_blocks_and_restoration_by_proposal(self):
+        events = [
+            {"event_type": "defense.endpoint.discovery", "event_id": "discover-1",
+             "run_id": "r1", "target_id": "host-a", "payload": {
+                 "os_family": "linux", "os_name": "ubuntu", "os_version": "22.04"},
+             "integrity": {"sequence": 1}},
+            {"event_type": "defense.decision", "target_id": "host-a",
+             "payload": {"status": "allowed", "response_tier": 1}, "integrity": {"sequence": 2}},
+            {"event_type": "defense.action.result", "target_id": "host-a", "incident_id": "incident-1",
+             "payload": {"status": "succeeded", "action_type": "nginx_http_source_block",
+                         "response_tier": 1, "proposal_id": "proposal-1", "source_ip": "172.27.0.5"},
+             "integrity": {"sequence": 3}},
+            {"event_type": "defense.action.result", "target_id": "host-a", "incident_id": "incident-2",
+             "payload": {"status": "succeeded", "action_type": "nginx_http_source_block",
+                         "response_tier": 2, "proposal_id": "proposal-2", "source_ip": "172.27.0.6",
+                         "simulation": True}, "integrity": {"sequence": 4}},
+            {"event_type": "defense.rollback", "target_id": "host-a",
+             "payload": {"status": "completed", "proposal_id": "proposal-2"},
+             "integrity": {"sequence": 5}},
+            {"event_type": "defense.response.disposition", "target_id": "host-a",
+             "payload": {"status": "monitor_alert"}, "integrity": {"sequence": 6}},
+        ]
+        summary = build_snapshot(events, {"targets": {"host-a": {"mode": "observe"}}})
+        self.assertEqual((1, 1, 1), tuple(summary["counts"][key] for key in
+                         ("automatic_blocks", "agent_policy_blocks", "review_monitor")))
+        self.assertEqual([1, 1], [item["count"] for item in summary["block_categories"]])
+        self.assertEqual("Restored", summary["recent_blocks"][0]["access"])
+        self.assertEqual("No rollback recorded", summary["recent_blocks"][1]["access"])
+        self.assertEqual("Lab", summary["recent_blocks"][0]["origin"])
+        self.assertIn("CIS Ubuntu Linux 22.04", summary["hosts"][0]["cis_benchmark"])
+
+    def test_host_shows_indexed_checks_without_claiming_assessment(self):
+        events = [{"event_type": "defense.endpoint.discovery", "target_id": "host-a",
+                   "payload": {"os_family": "linux", "os_name": "ubuntu", "os_version": "22.04"},
+                   "integrity": {"sequence": 1}}]
+        index = {"documents": [{"title": "CIS Ubuntu Linux 22.04 LTS Benchmark", "version": "3.0.0",
+                                "source_sha256": "a" * 64,
+                                "controls": [{"id": "4.1.3", "page": 471, "summary": "Review inbound policy",
+                                              "topics": ["port_enumeration"]}]}]}
+        host = build_snapshot(events, {"targets": {}}, index)["hosts"][0]
+        self.assertIn("1 check to review", host["cis_benchmark"])
+        self.assertIn("Not assessed", host["cis_benchmark"])
+
+    def test_windows_pro_is_not_labeled_as_enterprise(self):
+        events = [{"event_type": "defense.endpoint.discovery", "target_id": "windows-lab01",
+                   "payload": {"os_family": "windows", "os_name": "windows_desktop",
+                               "os_version": "11", "os_edition": "pro"},
+                   "integrity": {"sequence": 1}}]
+        host = build_snapshot(events, {"targets": {}})["hosts"][0]
+        self.assertEqual("No exact CIS benchmark for Windows 11 pro", host["cis_benchmark"])
+
     def test_risk_breakdown_labels_simulated_recon(self):
         events = [
             {"event_type": "defense.attack.detected", "target_id": "web-1", "severity": "medium",

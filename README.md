@@ -4,13 +4,14 @@
 
 Defensa Azul is an experimental defensive-agent control plane for monitoring authorized systems and evaluating bounded response proposals. It records hash-chained JSONL events, applies a fail-closed policy, exposes a restricted gateway, exports Splunk and Discord payloads, and generates JSON and Markdown reports.
 
-The included sensor mappings, target actuator, historical knowledge and some event and skill identifiers come from an earlier capture-the-flag pilot. They are examples, not a general-purpose production integration; adapt and validate target mappings, detections, permissions and rollback for each environment. All included targets start in observe mode.
+The included sensor mappings, target actuator, historical knowledge and some event and skill identifiers come from an earlier capture-the-flag pilot. They are examples, not a general-purpose production integration; adapt and validate target mappings, detections, permissions and rollback for each environment. Most included targets start in observe mode; `win-dc01` retains a narrowly scoped isolated pilot policy in enforce mode, while its Windows firewall executor remains disabled.
 
 The pilot policy defines the following actions:
 
 - `suspend_process` for two hard-coded pilot containers. This pauses an exactly evidenced shell process for at most 15 seconds and schedules its resumption. It requires an explicitly enabled target policy.
 - `windows_firewall_block` is defined by policy, but Windows enforcement is disabled until crash-safe, independent rollback has been implemented and tested.
 - `linux_nftables_block` for declared Linux targets. This validates a source-scoped nftables block against the target policy and requires an exact rollback contract.
+- `nginx_http_source_block` for an attributed, repeated web enumeration source. The target policy requires an exact private source allowlist, HTTP-only scope, a two-minute maximum, and matching automatic rollback. The default policy is observe-only with no allowed sources. The repository does not yet ship a production Nginx executor.
 
 Active response is intentionally narrow. Defensa Azul does not expose a generic shell, does not execute arbitrary model output, and does not permanently modify targets by default.
 
@@ -188,11 +189,32 @@ PYTHONPATH=src python3 -m defensa_azul.cli --event-store data/events.jsonl sugge
 
 The draft cites its source event, starts in `observe` mode, and contains no allowed actions. Review endpoint ownership and the proposed controls before adding the target to a policy. Discovery reports are self-reported facts, not authorization for enforcement.
 
-When a reported OS exactly matches the small [CIS benchmark metadata catalog](src/defensa_azul/benchmarks.py), the draft includes a benchmark title, version, source URL, and `not_assessed` status. This is a fast reference lookup, not a CIS assessment or a claim of compliance. The catalog contains no benchmark controls or remediation text. A licensed assessment and operator review are still required before using CIS findings to change policy.
+When a reported OS exactly matches the small [CIS benchmark metadata catalog](src/defensa_azul/benchmarks.py), the draft includes the host's benchmark title, version, source URL, and `not_assessed` status. Windows 11 Enterprise matches only when endpoint discovery explicitly reports the Enterprise edition. The NGINX service profile adds its own benchmark reference where relevant. An optional local index, built from operator-supplied CIS PDFs, adds a few version-verified control IDs and short check summaries to discovery drafts and response proposals. The analyst receives these as review questions. This is per-host grounding, **not model training or a CIS assessment**. No PDFs, verbatim benchmark control text, host check results, or remediation instructions are bundled. An actual host assessment is needed before a CIS recommendation can become a host-specific control proposal; the benchmark index never enables enforcement. See the [CIS Benchmark FAQ](https://www.cisecurity.org/cis-benchmarks/cis-benchmarks-faq) for available formats.
+
+To build the local index, install `pypdf` in the Python environment used for this one-time import and run from the repository root:
+
+```powershell
+New-Item -ItemType Directory -Force data | Out-Null
+python scripts/build-cis-control-index.py --downloads "$env:USERPROFILE\Downloads" --output data/cis-control-index.json
+```
+
+Defensa Azul loads `cis-control-index.json` beside its event store, or from `DEFENSA_CIS_INDEX` when set. The generated index and downloaded PDFs stay local and are excluded from Git. The importer verifies the PDF title, version, and selected control pages, and records its SHA-256 fingerprint; a mismatched or missing file is not used. Current selected checks cover Ubuntu 22.04/24.04 host firewall settings, Windows 11 Enterprise/Server 2022 Domain firewall settings, and NGINX access logs, IP access controls, and rate limits. These are baseline review checks. For example, an Ubuntu UFW setting does not validate a temporary nftables response, and the NGINX IP access recommendation does not authorize a source block. Assessment exports are still needed to say whether a host passes or fails any check.
+
+The local Windows lab host currently reports Windows 11 Pro. The provided Windows 11 Enterprise PDF does not match that edition, so the dashboard leaves the host unmatched. A Windows 11 Pro benchmark PDF would be needed for exact local control references on that host.
+
+## Three response tiers
+
+| Tier | Trigger | Outcome |
+| --- | --- | --- |
+| 1 — automatic by policy | One attributed source crosses the web enumeration threshold. | The rules worker emits a source-specific proposal and the existing safety gate decides whether it is allowed. An installed target executor must verify the block and rollback before reporting success. |
+| 2 — second agent plus policy | Multiple attributed sources form a coordinated web swarm. | A separate adjudicator checks each source finding against its stored HTTP observations. Only verified sources receive individual proposals; every proposal still passes the safety gate. A blanket swarm block is never proposed. |
+| 3 — monitor and alert | Attribution, threshold, or policy conditions do not support a block. | The rules worker records a monitor-only disposition. It installs no block. |
+
+The response planner includes a [CIS NGINX Benchmark](https://www.cisecurity.org/benchmark/nginx) review pointer and the public [CIS Controls v8.1](https://www.cisecurity.org/controls/cis-controls-navigator) application-layer filtering or server-firewall control reference when relevant. When discovery identifies an exact Ubuntu, Windows 11 Enterprise, or Windows Server version, the matching host benchmark reference is included in analyst context and proposal guidance. If the local PDF index is present, the relevant unassessed control IDs and check summaries are included too. These references explain possible baseline checks; they do not prove host compliance or authorize enforcement. The target allowlist, source evidence, expiry, independent adjudication for tier 2, and rollback determine whether a block may proceed. The local Docker lab proved HTTP 200 → 403 → 200 for one source and a two-source swarm; production Nginx enforcement is not bundled.
 
 ## Operator dashboard
 
-The read-only dashboard shows discovered host count, configured target policies and modes, a risk breakdown chart, action attempts, successful actions, completed rollbacks, and recent host-level summaries. Risk signals are audit events, not confirmed vulnerabilities; lab simulations are labeled. The summary API omits raw evidence and action resources. The **Evidence log** link opens an authenticated event index and offers the complete original JSONL audit file, which may contain sensitive records. Start the dashboard on loopback with a distinct 32-character-or-longer password:
+The read-only standalone dashboard now has an **Autonomy Tracker** with automatic blocks, agent-plus-policy blocks, review/monitor items, a block-mix chart, and a recent-blocks table. The table shows source IP, target, decision path, verification, and whether a rollback was recorded; each row links to its incident evidence. It also shows discovered hosts, target policies, risk signals, the matched CIS benchmark, and the number of local checks available for review on each host. A benchmark match is explicitly marked **Not assessed**. Risk signals are audit events, not confirmed vulnerabilities; lab simulations are labeled. The summary API omits raw evidence and action resources. The **Evidence log** link opens an authenticated event index and offers the complete original JSONL audit file, which may contain sensitive records. Start the dashboard on loopback with a distinct 32-character-or-longer password:
 
 ![Defensa Azul dashboard with host, policy, and risk counts](docs/assets/dashboard-overview.png)
 
@@ -217,11 +239,11 @@ Defensa Azul always writes its local hash-chained JSONL audit log. SIEMulator re
 | --- | --- | --- |
 | Standalone | Gateway, rule-based worker, and Defensa operator dashboard | None |
 | SIEMulator via configuration | Standalone stack plus the optional HEC exporter | Existing SIEMulator `main` index; no Defensa Splunk app required |
-| SIEMulator with the separate Splunk app | Same HEC exporter, plus the separately installed Splunk app | Dedicated `defense` index and Splunk Overview dashboard |
+| SIEMulator with the separate Splunk app | Same HEC exporter, plus the separately installed Splunk app | Dedicated `defense` index and Splunk Operations dashboard |
 
 ### 1. Standalone
 
-From the Defensa Azul repository, create a local `.env`, set long and distinct gateway and dashboard tokens, then start the core services. Leave `DEFENSA_ANALYSIS_MODE=rules` to run local detection and incident correlation without an OpenAI key. Set it to `openai` and provide `OPENAI_API_KEY` only when model analysis and response proposals are desired. The `response` and `notifications` Compose profiles remain optional.
+From the Defensa Azul repository, create a local `.env`, set long and distinct gateway and dashboard tokens, then start the core services. `DEFENSA_ANALYSIS_MODE=rules` runs local detection, correlation, and the three-tier response planner without an OpenAI key. Set it to `openai` and provide `OPENAI_API_KEY` for optional model analysis. The `response` and `notifications` Compose profiles remain optional.
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
@@ -248,7 +270,7 @@ docker compose ps
 docker compose logs --tail=50 splunk-exporter
 ```
 
-In SIEMulator's Splunk Search, verify `index=main sourcetype=defensa:json | stats count by event_type`. This mode needs no Defensa Splunk app. The exporter retries failed deliveries and resumes from its checkpoint after SIEMulator returns; it does not block local detection.
+In SIEMulator's Splunk Search, verify `index=main sourcetype=defensa:json | eval event_type=mvindex(event_type,0) | stats count by event_type`. This mode needs no Defensa Splunk app. The exporter retries failed deliveries and resumes from its checkpoint after SIEMulator returns; it does not block local detection.
 
 ### 3. SIEMulator with the separate Splunk app
 
@@ -268,7 +290,7 @@ docker compose -f compose.yaml -f compose.siemulator.yaml --profile siemulator u
 docker compose -f compose.yaml -f compose.siemulator.yaml --profile siemulator ps
 ```
 
-In Splunk Search, verify `index=defense sourcetype=defensa:json | stats count by event_type`, then open the **Defensa Azul → Overview** dashboard. The overlay targets `http://host.docker.internal:8088` by default; change `SIEMULATOR_HEC_URL` if your SIEMulator address differs. The current source type is `defensa:json`; the separate app also recognizes historical `ctf:defense:json` events. Keep credentials in local runtime configuration, not either repository.
+In Splunk Search, verify `index=defense sourcetype=defensa:json | eval event_type=mvindex(event_type,0) | stats count by event_type`, then open **Defensa Azul → Operations**. The overlay targets `http://host.docker.internal:8088` by default; change `SIEMULATOR_HEC_URL` if your SIEMulator address differs. The current source type is `defensa:json`; the separate app also recognizes historical `ctf:defense:json` events. Keep credentials in local runtime configuration, not either repository.
 
 The local launcher creates that tunnel and selects the restricted agent:
 

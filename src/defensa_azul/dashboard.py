@@ -8,6 +8,7 @@ import fcntl
 import hmac
 import html
 import json
+import re
 from collections import Counter
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,17 +17,26 @@ from typing import Any, Iterable
 from urllib.parse import parse_qs, urlparse
 
 from .event_store import JsonlEventStore
+from .benchmarks import match_benchmark
+from .cis_local import checks_for, index_path, load_index
+from .response_guidance import NGINX_BENCHMARK
 
 
 RISK_TYPES = {"defense.attack.detected", "defense.finding", "defense.health.degraded"}
+BLOCK_ACTIONS = {"nginx_http_source_block", "windows_firewall_block", "linux_nftables_block"}
+REVIEW_STATUSES = {"denied", "recommendation_only", "review_required", "monitor_alert"}
+INCIDENT_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 RISK_LABELS = {
     "port_enumeration": ("port_scan", "Port scan"),
     "web_path_enumeration": ("directory_scan", "Directory scan"),
 }
 
 
-def build_evidence_page(events: list[dict[str, Any]], *, filename: str, integrity_issues: int) -> bytes:
+def build_evidence_page(events: list[dict[str, Any]], *, filename: str,
+                        integrity_issues: int, incident_id: str | None = None) -> bytes:
     """Render an escaped index; the original audit records are a separate download."""
+    if incident_id:
+        events = [event for event in events if event.get("incident_id") == incident_id]
     rows = []
     for event in events[-100:][::-1]:
         values = (
@@ -48,14 +58,15 @@ h1{{font-size:30px;margin:22px 0 8px}}p{{color:#a7c0cc;line-height:1.5}}.badge{{
 table{{border-collapse:collapse;width:100%;min-width:850px}}th,td{{text-align:left;padding:12px 15px;border-bottom:1px solid #244255;white-space:nowrap}}
 th{{font-size:11px;color:#86aabb;text-transform:uppercase;letter-spacing:.1em}}tr:last-child td{{border:0}}</style></head>
 <body><main><header><strong>DEFENSA AZUL</strong><a href="/">← Dashboard</a></header>
-<h1>Evidence log</h1><p>Source file: <code>{html.escape(filename)}</code> · {len(events)} audit events · <span class="badge">Integrity: {status}</span></p>
+<h1>Evidence log</h1><p>Source file: <code>{html.escape(filename)}</code> · {len(events)} audit events{(' · Incident: ' + html.escape(incident_id)) if incident_id else ''} · <span class="badge">Integrity: {status}</span></p>
 <p>The table shows the latest 100 event headers. <a href="/api/evidence.jsonl?download=1">Download the complete original JSONL audit log</a>. This file may contain sensitive evidence; handle it as an audit record.</p>
 <div class="panel"><table><thead><tr><th>Sequence</th><th>Time</th><th>Event type</th><th>Target</th><th>Severity</th><th>Event ID</th></tr></thead>
 <tbody>{''.join(rows) if rows else '<tr><td colspan="6">No evidence recorded yet</td></tr>'}</tbody></table></div></main></body></html>"""
     return page.encode("utf-8")
 
 
-def build_snapshot(events: Iterable[dict[str, Any]], policy: dict[str, Any]) -> dict[str, Any]:
+def build_snapshot(events: Iterable[dict[str, Any]], policy: dict[str, Any],
+                   cis_index: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return aggregate counts and short timelines without raw evidence or resources."""
     targets = policy.get("targets", {})
     if not isinstance(targets, dict):
@@ -65,6 +76,9 @@ def build_snapshot(events: Iterable[dict[str, Any]], policy: dict[str, Any]) -> 
     candidate_ids: set[str] = set()
     risk_events: list[dict[str, Any]] = []
     action_events: list[dict[str, Any]] = []
+    block_events: list[dict[str, Any]] = []
+    review_events: list[dict[str, Any]] = []
+    completed_rollbacks: set[str] = set()
     rollback_count = 0
     for event in ordered:
         kind = event.get("event_type")
@@ -77,8 +91,19 @@ def build_snapshot(events: Iterable[dict[str, Any]], policy: dict[str, Any]) -> 
             risk_events.append(event)
         elif kind == "defense.action.result":
             action_events.append(event)
+            payload = event.get("payload", {})
+            if (payload.get("action_type") in BLOCK_ACTIONS
+                    and payload.get("status") in {"succeeded", "executed"}
+                    and str(payload.get("response_tier")) in {"1", "2"}):
+                block_events.append(event)
         elif kind == "defense.rollback" and event.get("payload", {}).get("status") == "completed":
             rollback_count += 1
+            proposal_id = event.get("payload", {}).get("proposal_id")
+            if isinstance(proposal_id, str):
+                completed_rollbacks.add(proposal_id)
+        if kind in {"defense.decision", "defense.response.adjudication", "defense.response.disposition"}:
+            if event.get("payload", {}).get("status") in REVIEW_STATUSES:
+                review_events.append(event)
 
     risk_counts = Counter(str(item.get("target_id") or "unknown") for item in risk_events)
     risk_categories: Counter[str] = Counter()
@@ -92,17 +117,54 @@ def build_snapshot(events: Iterable[dict[str, Any]], policy: dict[str, Any]) -> 
         report = discoveries.get(target_id, {})
         facts = report.get("payload", {})
         target_policy = targets.get(target_id, {})
+        benchmark = match_benchmark(facts) if report else None
+        benchmark_source = "Discovered OS"
+        if benchmark is None and isinstance(target_policy, dict) and "nginx_http" in target_policy:
+            benchmark = NGINX_BENCHMARK
+            benchmark_source = "Configured service"
+        indexed_checks = checks_for(cis_index or {}, benchmark)
+        if benchmark:
+            benchmark_label = (f"{benchmark['title']} v{benchmark['version']} · Not assessed · "
+                               f"{benchmark_source}")
+            if indexed_checks:
+                count = len(indexed_checks)
+                benchmark_label += f" · {count} {'check' if count == 1 else 'checks'} to review"
+        elif facts.get("os_name") == "windows_desktop" and facts.get("os_version") == "11":
+            edition = str(facts.get("os_edition") or "unknown")
+            benchmark_label = (f"No exact CIS benchmark for Windows 11 {edition}"
+                               if edition != "unknown" else "Windows edition needed for exact CIS match")
+        else:
+            benchmark_label = "No exact match"
         hosts.append({
             "target_id": target_id,
             "discovered": bool(report),
             "inventory_state": "Discovered" if report else "Policy only",
-            "os": " ".join(str(facts.get(key) or "") for key in ("os_name", "os_version")).strip() or "unknown",
+            "os": " ".join(str(facts.get(key) or "") for key in ("os_name", "os_version", "os_edition")
+                           if facts.get(key) and facts.get(key) != "unknown").strip() or "unknown",
             "role": str(facts.get("system_role") or "unknown"),
             "policy_mode": str(target_policy.get("mode", "undeclared")) if isinstance(target_policy, dict) else "invalid",
             "last_discovery": report.get("time"),
             "risk_signals": risk_counts[target_id],
             "actions": action_counts[target_id],
             "candidate_pending_review": target_id in candidate_ids,
+            "cis_benchmark": benchmark_label,
+        })
+
+    block_counts = Counter(str(item.get("payload", {}).get("response_tier")) for item in block_events)
+    blocks = []
+    for event in block_events[-20:][::-1]:
+        payload = event["payload"]
+        proposal_id = payload.get("proposal_id")
+        tier = str(payload.get("response_tier"))
+        blocks.append({
+            "time": str(event.get("time") or ""),
+            "target_id": str(event.get("target_id") or "unknown"),
+            "source_ip": str(payload.get("source_ip") or "Not reported"),
+            "decision": "Automatic policy" if tier == "1" else "Agent + policy",
+            "result": "Blocked (verified)",
+            "access": "Restored" if proposal_id in completed_rollbacks else "No rollback recorded",
+            "incident_id": str(event.get("incident_id") or ""),
+            "origin": "Lab" if payload.get("simulation") is True else "Observed",
         })
 
     def short_event(event: dict[str, Any], *, action: bool = False) -> dict[str, str]:
@@ -129,12 +191,20 @@ def build_snapshot(events: Iterable[dict[str, Any]], policy: dict[str, Any]) -> 
             "actions_attempted": len(action_events),
             "actions_succeeded": sum(item.get("payload", {}).get("status") in {"succeeded", "executed"} for item in action_events),
             "rollbacks_completed": rollback_count,
+            "automatic_blocks": block_counts["1"],
+            "agent_policy_blocks": block_counts["2"],
+            "review_monitor": len(review_events),
         },
         "policy_modes": dict(modes),
         "risk_categories": [
             {"id": category, "label": label, "count": risk_categories[category]}
             for category, label in (("port_scan", "Port scans"), ("directory_scan", "Directory scans"), ("other", "Other signals"))
         ],
+        "block_categories": [
+            {"id": "automatic", "label": "Automatic policy", "count": block_counts["1"]},
+            {"id": "agent_policy", "label": "Agent + policy", "count": block_counts["2"]},
+        ],
+        "recent_blocks": blocks,
         "hosts": hosts,
         "recent_risks": [short_event(item) for item in risk_events[-15:][::-1]],
         "recent_actions": [short_event(item, action=True) for item in action_events[-15:][::-1]],
@@ -177,13 +247,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send(Path(__file__).with_name("dashboard.js").read_bytes(), "text/javascript; charset=utf-8")
         elif path == "/api/summary":
             policy = json.loads(self.server.policy_path.read_text(encoding="utf-8"))  # type: ignore[attr-defined]
-            snapshot = build_snapshot(self.server.event_store.read(), policy)  # type: ignore[attr-defined]
+            store = self.server.event_store  # type: ignore[attr-defined]
+            snapshot = build_snapshot(store.read(), policy, load_index(index_path(store.path)))
             self._send(json.dumps(snapshot, sort_keys=True).encode(), "application/json")
         elif path == "/evidence":
             store = self.server.event_store  # type: ignore[attr-defined]
             events = list(store.read())
+            incident_id = parse_qs(parsed.query).get("incident_id", [None])[0]
+            if incident_id is not None and not INCIDENT_ID.fullmatch(incident_id):
+                self.send_error(HTTPStatus.BAD_REQUEST)
+                return
             self._send(build_evidence_page(events, filename=store.path.name,
-                                           integrity_issues=len(store.verify())), "text/html; charset=utf-8")
+                                           integrity_issues=len(store.verify()),
+                                           incident_id=incident_id), "text/html; charset=utf-8")
         elif path == "/api/evidence.jsonl":
             store = self.server.event_store  # type: ignore[attr-defined]
             if store.path.exists():

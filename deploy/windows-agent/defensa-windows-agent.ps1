@@ -215,6 +215,7 @@ function Send-Discovery {
     if ([string]::IsNullOrWhiteSpace($architecture)) { $architecture = 'unknown' }
     $osName = 'windows'
     $osVersion = 'unknown'
+    $osEdition = 'unknown'
     $systemRole = 'unknown'
     try {
         $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
@@ -225,6 +226,12 @@ function Send-Discovery {
         } elseif ($caption -match 'Windows (10|11)') {
             $osName = 'windows_desktop'
             $osVersion = $Matches[1]
+            $editionId = [string](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).EditionID
+            if ($caption -match '\bEnterprise\b' -or $editionId -match '^Enterprise') {
+                $osEdition = 'enterprise'
+            } elseif ($caption -match '\b(Pro|Professional)\b' -or $editionId -match '^Professional') {
+                $osEdition = 'pro'
+            }
         }
         $systemRole = switch ([int]$os.ProductType) {
             1 { 'workstation' }
@@ -239,12 +246,13 @@ function Send-Discovery {
         os_family = 'windows'
         os_name = $osName
         os_version = $osVersion
+        os_edition = $osEdition
         system_role = $systemRole
         architecture = $architecture.Substring(0, [Math]::Min(64, $architecture.Length))
         capabilities = @($capabilities)
         agent_version = '0.1.0'
     }
-    $material = "$RunId|$TargetId|$osName|$osVersion|$systemRole|$($payload.architecture)|$($capabilities -join ',')"
+    $material = "$RunId|$TargetId|$osName|$osVersion|$osEdition|$systemRole|$($payload.architecture)|$($capabilities -join ',')"
     Send-DefensaEvent @{
         schema_version = '1.0.0'
         event_id = New-StableId 'evt-discovery' $material

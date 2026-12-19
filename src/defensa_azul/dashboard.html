@@ -70,31 +70,40 @@
     .header-actions { display:flex; align-items:center; gap:22px; }
     .evidence-link { color:#a7ecf3; border:1px solid #397287; border-radius:99px; padding:8px 13px; text-decoration:none; font-size:12px; font-weight:700; white-space:nowrap; }
     .evidence-link:hover,.evidence-link:focus-visible { background:#19445a; }
+    .grid.three { grid-template-columns:repeat(3,minmax(160px,1fr)); }
+    .block-panel a { color:#9fe3e8; text-decoration:none; font-weight:700; white-space:nowrap; }
+    .block-panel a:hover,.block-panel a:focus-visible { text-decoration:underline; }
+    @media (max-width:850px) { .grid.three { grid-template-columns:1fr; } }
   </style>
   <script src="/dashboard.js" defer></script>
 </head>
 <body>
   <header>
-    <div><p class="eyebrow">Read-only operator view</p><h1>DEFENSA AZUL</h1><p class="subtitle">Host and policy overview</p></div>
+    <div><p class="eyebrow">Read-only operator view</p><h1>DEFENSA AZUL</h1><p class="subtitle">Operations and host policy</p></div>
     <div class="header-actions"><a class="evidence-link" href="/evidence">Evidence log ↗</a><span id="status" class="muted">Connecting…</span></div>
   </header>
   <main>
     <div class="hero">
-      <section class="hero-copy"><p class="eyebrow">Operational visibility</p><h2>See the signal.<br><span>Know the response.</span></h2><p>Discovered endpoints, policy coverage, possible risks, and recorded defense actions in one view.</p></section>
-      <section class="chart-panel" aria-label="Risk breakdown"><p class="eyebrow">Signal mix</p><h2>Possible risks</h2><div class="chart-layout"><div id="risk-chart" class="donut" role="img" aria-label="No risk signals yet"><div class="donut-core"><strong id="risk-chart-total">0</strong><small>signals</small></div></div><ul id="risk-legend" class="legend"></ul></div></section>
+      <section class="hero-copy"><p class="eyebrow">Autonomy tracker</p><h2>See the block.<br><span>Know the decision.</span></h2><p>Verified blocks, review items, and restoration status from the local audit log. A policy decision alone is never counted as a block.</p></section>
+      <section class="chart-panel" aria-label="Blocks by decision"><p class="eyebrow">Response mix</p><h2>Blocks by decision</h2><div class="chart-layout"><div id="block-chart" class="donut" role="img" aria-label="No verified blocks yet"><div class="donut-core"><strong id="block-chart-total">0</strong><small>blocks</small></div></div><ul id="block-legend" class="legend"></ul></div></section>
     </div>
-    <section class="grid" aria-label="Summary">
+    <section class="grid three" aria-label="Autonomy tracker">
+      <div class="card"><div class="label">Automatic blocks</div><div class="value" id="auto-count">—</div></div>
+      <div class="card"><div class="label">Agent + policy blocks</div><div class="value" id="agent-count">—</div></div>
+      <div class="card"><div class="label">Review / monitor</div><div class="value" id="review-count">—</div></div>
+    </section>
+    <section class="panel block-panel"><div class="panel-head"><h2>Recent blocks</h2><span class="muted">Restored means the temporary block was removed</span></div><div class="table-wrap"><table><thead><tr><th>Time</th><th>Blocked IP</th><th>Host</th><th>Decision</th><th>Result</th><th>Access</th><th>Source</th><th>Evidence</th></tr></thead><tbody id="blocks-body"></tbody></table></div></section>
+    <section class="grid three" aria-label="Host summary">
       <div class="card"><div class="label">Discovered hosts</div><div class="value" id="hosts-count">—</div></div>
       <div class="card"><div class="label">Configured policies</div><div class="value" id="policies-count">—</div></div>
       <div class="card"><div class="label">Risk signals</div><div class="value" id="risks-count">—</div></div>
-      <div class="card"><div class="label">Actions attempted</div><div class="value" id="actions-count">—</div></div>
     </section>
-    <section class="panel"><div class="panel-head"><h2>Hosts and policies</h2><span id="mode-summary" class="muted"></span></div><div class="table-wrap"><table><thead><tr><th>Target</th><th>Inventory</th><th>OS</th><th>Role</th><th>Policy</th><th>Risk signals</th><th>Actions</th><th>Discovery</th></tr></thead><tbody id="hosts-body"></tbody></table></div></section>
+    <section class="panel"><div class="panel-head"><h2>Hosts and policies</h2><span id="mode-summary" class="muted"></span></div><div class="table-wrap"><table><thead><tr><th>Target</th><th>Inventory</th><th>OS</th><th>Role</th><th>CIS benchmark</th><th>Policy</th><th>Risk signals</th><th>Actions</th><th>Discovery</th></tr></thead><tbody id="hosts-body"></tbody></table></div></section>
     <div class="columns">
       <section class="panel"><div class="panel-head"><h2>Recent risk signals</h2><span class="muted">Evidence, not confirmed incidents</span></div><div class="table-wrap"><table><thead><tr><th>Time</th><th>Target</th><th>Signal</th><th>Severity</th><th>Source</th></tr></thead><tbody id="risks-body"></tbody></table></div></section>
       <section class="panel"><div class="panel-head"><h2>Recent actions</h2><span id="action-summary" class="muted"></span></div><div class="table-wrap"><table><thead><tr><th>Time</th><th>Target</th><th>Action</th><th>Status</th></tr></thead><tbody id="actions-body"></tbody></table></div></section>
     </div>
-    <footer>Policy candidates require operator review. Counts come from the local audit store and refresh every 15 seconds. Lab findings are marked simulated.</footer>
+    <footer>Blocks are historical results; review the Access column for rollback status. CIS matches are host-specific references, not completed assessments. Counts refresh from the local audit store every 15 seconds.</footer>
   </main>
 </body>
 </html>
