@@ -189,7 +189,7 @@ PYTHONPATH=src python3 -m defensa_azul.cli --event-store data/events.jsonl sugge
 
 The draft cites its source event, starts in `observe` mode, and contains no allowed actions. Review endpoint ownership and the proposed controls before adding the target to a policy. Discovery reports are self-reported facts, not authorization for enforcement.
 
-When a reported OS exactly matches the small [CIS benchmark metadata catalog](src/defensa_azul/benchmarks.py), the draft includes the host's benchmark title, version, source URL, and `not_assessed` status. Windows 11 Enterprise matches only when endpoint discovery explicitly reports the Enterprise edition. The NGINX service profile adds its own benchmark reference where relevant. An optional local index, built from operator-supplied CIS PDFs, adds a few version-verified control IDs and short check summaries to discovery drafts and response proposals. The analyst receives these as review questions. This is per-host grounding, **not model training or a CIS assessment**. No PDFs, verbatim benchmark control text, host check results, or remediation instructions are bundled. An actual host assessment is needed before a CIS recommendation can become a host-specific control proposal; the benchmark index never enables enforcement. See the [CIS Benchmark FAQ](https://www.cisecurity.org/cis-benchmarks/cis-benchmarks-faq) for available formats.
+When a reported OS exactly matches the small [CIS benchmark metadata catalog](src/defensa_azul/benchmarks.py), the draft includes the host's benchmark title, version, source URL, and `not_assessed` status. Windows 11 Enterprise matches only when endpoint discovery explicitly reports the Enterprise edition. The NGINX service profile adds its own benchmark reference where relevant. An optional local index, built from operator-supplied CIS PDFs, adds a few version-verified control IDs and short check summaries to discovery drafts and response proposals. The analyst receives these as review questions. This is per-host grounding, **not model training or a CIS assessment**. No PDFs, verbatim benchmark control text, host check results, or remediation instructions are bundled. An actual host assessment is needed before a CIS check can become a host-specific remediation finding; the benchmark index never enables enforcement. See the [CIS Benchmark FAQ](https://www.cisecurity.org/cis-benchmarks/cis-benchmarks-faq) for available formats.
 
 To build the local index, install `pypdf` in the Python environment used for this one-time import and run from the repository root:
 
@@ -201,6 +201,12 @@ python scripts/build-cis-control-index.py --downloads "$env:USERPROFILE\Download
 Defensa Azul loads `cis-control-index.json` beside its event store, or from `DEFENSA_CIS_INDEX` when set. The generated index and downloaded PDFs stay local and are excluded from Git. The importer verifies the PDF title, version, and selected control pages, and records its SHA-256 fingerprint; a mismatched or missing file is not used. Current selected checks cover Ubuntu 22.04/24.04 host firewall settings, Windows 11 Enterprise/Server 2022 Domain firewall settings, and NGINX access logs, IP access controls, and rate limits. These are baseline review checks. For example, an Ubuntu UFW setting does not validate a temporary nftables response, and the NGINX IP access recommendation does not authorize a source block. Assessment exports are still needed to say whether a host passes or fails any check.
 
 The local Windows lab host currently reports Windows 11 Pro. The provided Windows 11 Enterprise PDF does not match that edition, so the dashboard leaves the host unmatched. A Windows 11 Pro benchmark PDF would be needed for exact local control references on that host.
+
+### CIS-guided autonomy
+
+Defensa Azul uses matching CIS Benchmark controls to drive a higher level of autonomy in host policy and response planning. Discovery selects the exact OS, edition, and service profile; the local index supplies relevant control IDs and checks; the planner records those references with its proposal. For example, a web scan can bring NGINX access logging, IP access rules, and rate-limit checks into the review. An Ubuntu host can bring host firewall checks into a port-scan review. This helps the agents choose what to inspect and explain why they proposed a response.
+
+The three response tiers below decide what happens next. The local target policy and safety gate must still authorize each action, and tier 2 requires a separate agent decision. CIS guidance by itself cannot block a source, change a host setting, or claim that a host passes or fails a benchmark. Assessment results are needed for compliance findings and host-specific remediation.
 
 ## Three response tiers
 
@@ -216,9 +222,13 @@ The response planner includes a [CIS NGINX Benchmark](https://www.cisecurity.org
 
 The read-only standalone dashboard now has an **Autonomy Tracker** with automatic blocks, agent-plus-policy blocks, review/monitor items, a block-mix chart, and a recent-blocks table. The table shows source IP, target, decision path, verification, and whether a rollback was recorded; each row links to its incident evidence. It also shows discovered hosts, target policies, risk signals, the matched CIS benchmark, and the number of local checks available for review on each host. A benchmark match is explicitly marked **Not assessed**. Risk signals are audit events, not confirmed vulnerabilities; lab simulations are labeled. The summary API omits raw evidence and action resources. The **Evidence log** link opens an authenticated event index and offers the complete original JSONL audit file, which may contain sensitive records. Start the dashboard on loopback with a distinct 32-character-or-longer password:
 
-![Defensa Azul dashboard with host, policy, and risk counts](docs/assets/dashboard-overview.png)
+![Defensa Azul Autonomy Tracker showing the block decision chart in the local lab](docs/assets/dashboard-autonomy-mobile.jpg)
 
-*Disposable local lab preview: three discovered hosts, twelve configured policies, four simulated scan signals, and no defense actions. These numbers are examples, not live deployment results.*
+*Disposable local lab, mobile layout: four verified temporary blocks, split between automatic policy and agent-plus-policy decisions.*
+
+![Defensa Azul recent blocks table showing source, host, and decision path](docs/assets/dashboard-autonomy-blocks-mobile.jpg)
+
+*The same lab run shows each block's source, target, and decision path. All four temporary blocks were later rolled back; the dashboard's Access and Evidence columns are available by scrolling the table horizontally.*
 
 ![Defensa Azul evidence log with verified audit chain](docs/assets/dashboard-evidence-log.png)
 
